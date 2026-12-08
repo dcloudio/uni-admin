@@ -1,7 +1,10 @@
 {
     "name": "uni-app-manager",
     "dependencies": {
-        "uni-id-common": "file:../../../uni_modules/uni-id-common/uniCloud/cloudfunctions/common/uni-id-common"
+        "buffer-crc32": "^0.2.13",
+        "uni-id-common": "file:../../../uni_modules/uni-id-common/uniCloud/cloudfunctions/common/uni-id-common",
+        "yauzl": "^3.2.0",
+        "yazl": "^3.3.1"
     },
     "extensions": {
         "uni-cloud-jql": {},

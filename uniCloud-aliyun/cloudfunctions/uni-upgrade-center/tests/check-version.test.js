@@ -57,6 +57,60 @@ function wgtPackage(extra) {
   };
 }
 
+test('蒸汽客户端匹配基准时用顶层字段下发差量包', async () => {
+  const full = wgtPackage({
+    appid: '__TEST_UPGRADE_CENTER__', platform: ['Android'], is_vapor: true, version: '2.1.7',
+    url: 'https://storage.example.test/full.wgt', sha256: 'a'.repeat(64),
+    file_id: 'qiniu://test/full.wgt', file_domain: 'storage.example.test',
+    wgt_diff: {
+      protocol: 1, base_version: '2.1.6', base_version_id: 'private-base-id',
+      base_sha256: 'b'.repeat(64), target_sha256: 'a'.repeat(64),
+      url: 'https://storage.example.test/diff.wgt', sha256: 'c'.repeat(64), size: 1024,
+      file_id: 'https://storage.example.test/diff.wgt', file_domain: '',
+    },
+  });
+  const event = { appid: full.appid, appVersion: '2.1.6', wgtVersion: '2.1.6', is_uniapp_x: true, is_vapor: true };
+  const records = [wgtPackage({ version: '2.2.0' }), full];
+  const matched = await callCheckVersion(event, { OS: 'android' }, records);
+  assert.equal(matched.code, 101);
+  assert.equal(matched.version, '2.1.7');
+  assert.equal(matched.url, full.wgt_diff.url);
+  assert.equal(matched.sha256, full.wgt_diff.sha256);
+  assert.equal(matched.file_id, full.wgt_diff.file_id);
+  assert.equal(matched.file_domain, '');
+  assert.deepEqual(matched.wgt_diff, {
+    protocol: 1, base_version: '2.1.6', url: full.wgt_diff.url, sha256: full.wgt_diff.sha256, size: 1024,
+  });
+  const matchedDigest = await callCheckVersion({ ...event, wgt_base_sha256: 'B'.repeat(64) }, {}, records);
+  assert.deepEqual(matchedDigest.wgt_diff, matched.wgt_diff);
+  for (const overrides of [{ wgtVersion: '2.1.5' }, { wgt_base_sha256: 'd'.repeat(64) }]) {
+    const result = await callCheckVersion({ ...event, ...overrides }, {}, records);
+    assert.equal(result.url, full.url);
+    assert.equal(result.sha256, full.sha256);
+    assert.equal(result.file_id, full.file_id);
+    assert.equal(result.file_domain, full.file_domain);
+    assert.equal(result.wgt_diff, undefined);
+  }
+  const invalid = await callCheckVersion(event, {}, [{ ...full, sha256: 'e'.repeat(64) }]);
+  assert.equal(invalid.wgt_diff, undefined);
+  const latest = await callCheckVersion({ ...event, wgtVersion: '2.1.7' }, {}, records);
+  assert.equal(latest.code, 0);
+  for (const [method, payload] of [['GET', { queryStringParameters: { ...event } }],
+    ['POST', { body: JSON.stringify(event) }]]) {
+    const result = await callCheckVersion({ headers: { 'user-agent': 'Android' }, httpMethod: method, ...payload }, {}, records);
+    assert.equal(result.url, matched.url);
+    assert.equal(result.sha256, matched.sha256);
+    assert.deepEqual(result.wgt_diff, matched.wgt_diff);
+  }
+
+  const ordinaryWgt = { ...full, is_vapor: false, url: 'https://storage.example.test/ordinary.wgt' };
+  const ordinaryClient = await callCheckVersion({ ...event, is_vapor: false },
+    { OS: 'ios' }, [{ ...full, platform: ['iOS'] }, { ...ordinaryWgt, platform: ['iOS'] }]);
+  assert.equal(ordinaryClient.code, 101);
+  assert.equal(ordinaryClient.url, ordinaryWgt.url);
+  assert.equal(ordinaryClient.wgt_diff, undefined);
+});
+
 test('uni-app x verify_sha256 为空或格式错误时拦截整包更新', async () => {
   for (const sha256 of ['', 'not-a-sha256']) {
     const result = await callCheckVersion({

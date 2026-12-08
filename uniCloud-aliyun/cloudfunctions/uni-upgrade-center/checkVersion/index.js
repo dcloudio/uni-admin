@@ -23,7 +23,7 @@ module.exports = async (event, context) => {
    *    - 其他客户端：不能安装 vapor wgt（.zst/.wgt）；vdom 的 uni-app x Android 不支持 wgt 热更新（历史行为）
    */
 
-  let { appid, appVersion, wgtVersion, is_uniapp_x = false, is_vapor = false } = event;
+  let { appid, appVersion, wgtVersion, is_uniapp_x = false, is_vapor = false, wgt_base_sha256 } = event;
 
   let platform = platform_Android;
 
@@ -52,6 +52,7 @@ module.exports = async (event, context) => {
     wgtVersion = body.wgtVersion;
     is_uniapp_x = body.is_uniapp_x === true || body.is_uniapp_x === 'true';
     is_vapor = body.is_vapor === true || body.is_vapor === 'true';
+    wgt_base_sha256 = body.wgt_base_sha256;
 
     // HTTP 头字段名大小写不敏感，遍历 headers 兼容 user-agent / User-Agent / USER-AGENT 等写法
     let userAgent = '';
@@ -87,7 +88,7 @@ module.exports = async (event, context) => {
 
     if (record && record.data && record.data.length > 0) {
       const appVersionInDb = record.data.find((item) => item.type === package_app) || {};
-      const wgtVersionInDb = record.data.find((item) => item.type === package_wgt) || {};
+      const wgtVersionInDb = record.data.find((item) => item.type === package_wgt && isWgtUsable(item, is_vapor, is_uniapp_x, platform)) || {};
       const hasAppPackage = !!Object.keys(appVersionInDb).length;
       const hasWgtPackage = !!Object.keys(wgtVersionInDb).length;
 
@@ -106,7 +107,7 @@ module.exports = async (event, context) => {
       // 组装当前客户端可用的候选包（顺序固定：先整包后 wgt）：整包始终可用；wgt 需客户端能力与 Vapor 标记匹配（见 isWgtUsable）
       const candidates = [];
       if (hasAppPackage) candidates.push(appVersionInDb);
-      if (hasWgtPackage && isWgtUsable(wgtVersionInDb, is_vapor, is_uniapp_x, platform)) {
+      if (hasWgtPackage) {
         candidates.push(wgtVersionInDb);
       }
       // 候选至多两项：只有一项时直接使用；两项时版本号大者优先，版本相同时优先使用 wgt（可热更新）
@@ -147,12 +148,21 @@ module.exports = async (event, context) => {
              }
            }
            // 判断是否可用wgt更新（确保命中记录是 wgt 且满足最低原生版本要求）
-          if (stablePublishDb.type === package_wgt && min_uni_version && compare(min_uni_version, appVersion) < 1) {
-            return {
-              code: 101,
-              message: 'wgt更新',
-              ...stablePublishDb,
-            };
+           if (stablePublishDb.type === package_wgt && min_uni_version && compare(min_uni_version, appVersion) < 1) {
+             const { wgt_diff: candidate, wgt_published_at, wgt_draft_updated_at, ...fullPackage } = stablePublishDb;
+              const diff = selectWgtDiff(candidate, fullPackage, { platform, is_vapor, wgtVersion, wgt_base_sha256 });
+              return {
+                code: 101,
+                message: 'wgt更新',
+                ...fullPackage,
+                ...(diff ? {
+                  url: diff.url,
+                  sha256: diff.sha256,
+                  file_id: candidate.file_id || '',
+                  file_domain: candidate.file_domain || '',
+                  wgt_diff: diff,
+                } : {}),
+              };
            } else if (hasAppPackage && compare(appVersionInDb.version, appVersion) === 1) {
              const shaError = getApkSha256Error(appVersionInDb, is_uniapp_x);
              if (shaError) return shaError;
@@ -183,6 +193,26 @@ module.exports = async (event, context) => {
     message: '请检查传参是否填写正确',
   };
 };
+
+function selectWgtDiff(diff, fullPackage, client) {
+  if (client.is_vapor !== true || ![platform_Android, platform_iOS].includes(client.platform)
+    || !diff || diff.protocol !== 1
+    || diff.base_version !== client.wgtVersion || !Array.isArray(fullPackage.platform)
+    || fullPackage.platform.length !== 1 || fullPackage.platform[0] !== client.platform) return null;
+
+  const hash = /^[a-f0-9]{64}$/i;
+  if (![diff.sha256, diff.base_sha256, diff.target_sha256, fullPackage.sha256]
+    .every((value) => typeof value === 'string' && hash.test(value))
+    || diff.target_sha256.toLowerCase() !== fullPackage.sha256.toLowerCase()
+    || !Number.isSafeInteger(diff.size) || diff.size <= 0) return null;
+  if (client.wgt_base_sha256 !== undefined && (typeof client.wgt_base_sha256 !== 'string'
+    || client.wgt_base_sha256.toLowerCase() !== diff.base_sha256.toLowerCase())) return null;
+
+  let url;
+  try { url = new URL(diff.url); } catch (_) { return null; }
+  if (url.protocol !== 'https:' || url.username || url.password) return null;
+  return { protocol: 1, base_version: diff.base_version, url: diff.url, sha256: diff.sha256, size: diff.size };
+}
 
 /**
  * 对比版本号，如需要，请自行修改判断规则

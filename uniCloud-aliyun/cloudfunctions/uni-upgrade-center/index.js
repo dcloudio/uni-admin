@@ -6,6 +6,13 @@ const { downloadSha256 } = require('./get-file-sha256');
 
 const success = { success: true };
 const fail = { success: false };
+const releasePermissions = {
+  getWgtDiffBase: 'READ_OPENDB_APP_VERSIONS',
+  publishWgtVersion: 'UPDATE_OPENDB_APP_VERSIONS',
+  unpublishWgtVersion: 'UPDATE_OPENDB_APP_VERSIONS',
+  deleteWgtVersion: 'DELETE_OPENDB_APP_VERSIONS',
+  cleanupWgtReleaseFiles: 'DELETE_OPENDB_APP_VERSIONS',
+};
 
 function failWith(errMsg) {
   return Object.assign({}, fail, { errMsg });
@@ -108,6 +115,16 @@ exports.main = async (event, context) => {
 
   const params = event.data || event.params || {};
 
+  if (Object.hasOwn(releasePermissions, event.action)) {
+    const checkResult = await checkPermission(uniIDIns, event.uniIdToken, releasePermissions[event.action]);
+    if (checkResult !== true) return checkResult;
+    try {
+      return await require('./publish-wgt-version')[event.action](params, { db, cloud: uniCloud, spaceInfo: context.SPACEINFO });
+    } catch (e) {
+      return failWith(e.message || String(e));
+    }
+  }
+
   switch (event.action) {
     case 'checkVersion': {
       return await checkVersion(rawEvent, context);
@@ -117,7 +134,13 @@ exports.main = async (event, context) => {
       const checkResult = await checkPermission(uniIDIns, event.uniIdToken, 'DELETE_OPENDB_APP_VERSIONS');
       if (checkResult !== true) return checkResult;
 
-      if (!params.fileList) return failWith('参数错误：缺少 fileList');
+      if (!Array.isArray(params.fileList) || params.fileList.some((id) => typeof id !== 'string' || !id)
+        || (params.domain && typeof params.domain !== 'string')) return failWith('参数错误：文件列表或域名无效');
+
+      const { hasFileReference } = require('./publish-wgt-version');
+      for (const fileID of new Set(params.fileList)) {
+        if (await hasFileReference(db, fileID.split('?')[0], params.domain || '', false)) return failWith('文件仍被版本记录引用');
+      }
 
       if (params.domain) {
         // 扩展存储（七牛云）：仅当传入 domain 时按扩展存储删除
@@ -181,6 +204,18 @@ exports.main = async (event, context) => {
       }
 
       return fail;
+    }
+
+    case 'buildWgtDiff': {
+      const checkResult = await checkPermission(uniIDIns, event.uniIdToken, 'UPDATE_OPENDB_APP_VERSIONS');
+      if (checkResult !== true) return checkResult;
+
+      try {
+        const { buildWgtDiff } = require('./build-wgt-diff');
+        return await buildWgtDiff(params, { db, uniCloud, getFileTempURL });
+      } catch (e) {
+        return failWith('差量制包失败：' + (e.message || e));
+      }
     }
 
     case 'getFileSha256': {

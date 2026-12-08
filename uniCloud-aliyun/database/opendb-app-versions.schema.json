@@ -202,6 +202,42 @@
       "label": "Vapor应用",
       "defaultValue": false
     },
+    "wgt_published_at": {
+      "bsonType": "timestamp",
+      "description": "蒸汽 WGT 首次上线时间，由发布云函数写入",
+      "permission": { "write": false }
+    },
+    "wgt_draft_updated_at": {
+      "bsonType": "timestamp",
+      "description": "蒸汽 WGT 草稿包最近修改时间，由数据库触发器维护",
+      "permission": { "write": false }
+    },
+    "wgt_release": {
+      "bsonType": "object",
+      "description": "蒸汽 WGT 发布状态、回执和待清理文件，仅由云函数管理",
+      "permission": { "read": false, "write": false },
+      "properties": {
+        "cleanup_after": { "bsonType": "timestamp" }
+      }
+    },
+    "wgt_diff": {
+      "bsonType": "object",
+      "description": "当前关联的蒸汽 WGT 差量包，由发布云函数写入",
+      "permission": { "write": false },
+      "required": ["protocol", "base_version_id", "base_version", "base_sha256", "target_sha256", "file_id", "url", "file_domain", "sha256", "size"],
+      "properties": {
+        "protocol": { "bsonType": "int", "enum": [1] },
+        "base_version_id": { "bsonType": "string" },
+        "base_version": { "bsonType": "string" },
+        "base_sha256": { "bsonType": "string", "pattern": "^[a-f0-9]{64}$" },
+        "target_sha256": { "bsonType": "string", "pattern": "^[a-f0-9]{64}$" },
+        "file_id": { "bsonType": "string" },
+        "url": { "bsonType": "string" },
+        "file_domain": { "bsonType": "string" },
+        "sha256": { "bsonType": "string", "pattern": "^[a-f0-9]{64}$" },
+        "size": { "bsonType": "long", "minimum": 1 }
+      }
+    },
     "sha256": {
       "bsonType": "string",
       "description": "安装包SHA256（蒸汽模式wgt或开启校验的apk）",

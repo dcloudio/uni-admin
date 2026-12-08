@@ -29,7 +29,7 @@ function setupNames(source) {
 
 function createHarness({ record = {}, latestRecords = [], watchOrder = 'normal' } = {}) {
 	const scope = vue.effectScope();
-	const requests = [], updates = [], modals = [], toasts = [], storageChanges = [];
+	const requests = [], inserts = [], updates = [], modals = [], toasts = [], storageChanges = [];
 	const hooks = { onLoad: [], onReady: [], onUnload: [] };
 	const watches = [];
 	let storedRecord = JSON.parse(JSON.stringify(record));
@@ -44,6 +44,11 @@ function createHarness({ record = {}, latestRecords = [], watchOrder = 'normal' 
 					const data = query ? latestRecords : [fields === 'obsolete_file_ids'
 						? { obsolete_file_ids: storedRecord.obsolete_file_ids || [] } : storedRecord];
 					return Promise.resolve({ result: { data: JSON.parse(JSON.stringify(data)) } });
+				},
+				add(value) {
+					const copy = JSON.parse(JSON.stringify(value));
+					inserts.push(copy);
+					return Promise.resolve({ result: { id: 'draft-1' } });
 				},
 				update(value) {
 					const copy = JSON.parse(JSON.stringify(value));
@@ -126,7 +131,7 @@ function createHarness({ record = {}, latestRecords = [], watchOrder = 'normal' 
 	async function settle() {
 		for (let i = 0; i < 8; i++) { await Promise.resolve(); await vue.nextTick(); }
 	}
-	return { form, page, requests, updates, modals, toasts, storageChanges, hooks, settle,
+	return { form, page, requests, inserts, updates, modals, toasts, storageChanges, hooks, settle,
 		load: name => scope.run(() => Promise.all(hooks.onLoad.map(fn => fn(name)))),
 		setStoredRecord(value) { storedRecord = JSON.parse(JSON.stringify(value)); },
 		dispose: () => scope.stop() };

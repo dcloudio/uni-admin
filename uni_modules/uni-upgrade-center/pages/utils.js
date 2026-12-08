@@ -1,3 +1,5 @@
+import { request } from '@/js_sdk/uni-admin/request.js'
+
 // 判断arr是否为一个数组，返回一个bool值
 function isArray(arr) {
 	return Object.prototype.toString.call(arr) === '[object Array]';
@@ -24,6 +26,20 @@ export const appListDbName = 'opendb-app-list'
 export const appVersionListDbName = 'opendb-app-versions'
 // 版本列表默认显示应用Appid
 export const defaultDisplayApp = ''
+
+export function isVaporWgt(record) {
+	return record.type === 'wgt' && (record.is_vapor === true || record.isVapor === true)
+}
+
+export async function callWgtRelease(action, params = {}) {
+	try {
+		const result = await request(action, params, { functionName: 'uni-upgrade-center', timeout: 115000 })
+		if (result?.success === true) return result
+		throw new Error(result?.errMsg || '蒸汽 WGT 操作失败')
+	} catch (error) {
+		throw new Error(error?.errMsg || error?.message || '蒸汽 WGT 操作失败')
+	}
+}
 
 /**
  * 将文件项按存储分组去重：file_domain 为空即内置存储，否则为该域名的扩展存储
@@ -73,16 +89,17 @@ export async function deleteFileGroups(groups) {
 
 /**
  * 删除版本记录的确认交互：一次选择同时决定是否同步删除云存储中的安装包文件
- * 待删清单包含记录当前引用的包（file_id）与已收集的废弃包（obsolete_file_ids）
+ * 普通记录沿用现有文件清单，蒸汽 WGT 的全量包和差量包由云函数清理。
  * 仅 file_id 可识别的文件会被同步删除（历史记录无 file_id 时仅删记录，文件需在 uniCloud web 控制台手动清理）
  * @param {Array} records 待删除的记录列表（需含 file_id、file_domain、obsolete_file_ids 字段）
- * @param {Function} deleteRecords 执行删除记录的函数，需返回 Promise（reject 时终止，不删文件）
+ * @param {Function} deleteRecords 接收是否删除文件以及蒸汽 WGT 记录，返回删除结果 Promise
  * @param {Object} popover H5 下 ActionSheet 的锚定位置（参照发布新版的处理，由调用方通过触发按钮 getBoundingClientRect 获取）
  */
 export function confirmDeleteVersionRecords(records, deleteRecords, popover) {
 	// 当前引用的包 + 各记录收集的废弃包，统一分组去重
 	const files = []
-	records.forEach(record => {
+	const managed = records.filter(isVaporWgt)
+	records.filter(record => !isVaporWgt(record)).forEach(record => {
 		files.push({ file_id: record.file_id, file_domain: record.file_domain })
 		;(record.obsolete_file_ids || []).forEach(item => {
 			files.push(item)
@@ -98,11 +115,11 @@ export function confirmDeleteVersionRecords(records, deleteRecords, popover) {
 			tapIndex
 		}) => {
 			// 先删记录、成功后再删文件，避免文件已删而记录删除失败的中间态
-			deleteRecords().then(() => {
+			deleteRecords(tapIndex === 1, managed).then(() => {
 				if (tapIndex !== 1) return
 				deleteFileGroups(groups)
 			}).catch(err => {
-				console.error('删除记录失败：', err)
+				uni.showModal({ content: err?.message || err?.errMsg || '删除版本记录失败', showCancel: false })
 			})
 		}
 	})

@@ -19,6 +19,7 @@
 				<button class="uni-button" type="default" size="mini" @click="search">搜索</button>
 				<button class="uni-button" v-if="obsoleteFileCount" type="default" size="mini"
 					@click="cleanObsoleteFiles">清理废弃资源 ({{obsoleteFileCount}})</button>
+				<button class="uni-button" type="default" size="mini" @click="cleanWgtReleaseFiles">清理待删除 WGT</button>
 				<button class="uni-button publish" type="primary" size="mini" @click="publish">发布新版</button>
 			<button class="uni-button batch-delete" type="warn" size="mini" :disabled="!selectedIndexs.length"
 				@click="delTable">批量删除</button>
@@ -103,6 +104,7 @@
 		appVersionListDbName,
 		defaultDisplayApp,
 		confirmDeleteVersionRecords,
+		callWgtRelease,
 		groupFilesByDomain,
 		deleteFileGroups
 	} from '../utils.js'
@@ -162,6 +164,7 @@
 				containerTop: {},
 				appList: [],
 				showAppIndex: 0,
+				releaseCleanupLoading: false,
 				obsoleteRecords: [] // 当前应用含废弃包的版本记录（[{ _id, obsolete_file_ids }]）
 			}
 		},
@@ -331,10 +334,19 @@
 				})
 				this.loadObsoleteFiles()
 			},
-			// 多选处理
-			selectedItems() {
-				let dataList = this.$refs.udb.dataList
-				return this.selectedIndexs.map(i => dataList[i]._id)
+			async cleanWgtReleaseFiles() {
+				if (this.releaseCleanupLoading) return
+				this.releaseCleanupLoading = true
+				uni.showLoading({ mask: true })
+				try {
+					const result = await callWgtRelease('cleanupWgtReleaseFiles')
+					uni.showToast({ icon: 'none', title: result.cleanupPending ? '仍有待清理文件，可稍后重试' : '清理完成' })
+				} catch (error) {
+					uni.showModal({ content: error.message, showCancel: false })
+				} finally {
+					this.releaseCleanupLoading = false
+					uni.hideLoading()
+				}
 			},
 			// 批量删除（一次交互确认是否同步删除云存储中的安装包）
 			delTable() {
@@ -348,9 +360,22 @@
 				// #endif
 
 				const records = this.selectedIndexs.map(i => this.$refs.udb.dataList[i])
-			confirmDeleteVersionRecords(records, () => {
+			confirmDeleteVersionRecords(records, async (deleteFiles, managed) => {
+				const managedIds = new Set(managed.map(record => record._id))
+				const otherIds = records.filter(record => !managedIds.has(record._id)).map(record => record._id)
+				let cleanupPending = false
+				try {
+					for (const id of managedIds) {
+						const result = await callWgtRelease('deleteWgtVersion', { id, deleteFiles })
+						cleanupPending ||= result.cleanupPending
+					}
+				} finally {
+					if (managedIds.size) this.loadData(false)
+				}
+				if (cleanupPending) uni.showToast({ icon: 'none', title: '部分 WGT 文件待清理' })
+				if (!otherIds.length) return
 				return new Promise((resolve, reject) => {
-					this.$refs.udb.remove(this.selectedItems(), {
+					this.$refs.udb.remove(otherIds, {
 						needConfirm: false, // 已通过 ActionSheet 确认
 						success: () => {
 							// 被删记录的废弃包计数同步失效，刷新统计

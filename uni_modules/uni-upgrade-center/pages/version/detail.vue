@@ -66,7 +66,7 @@
 				<show-info :content="minRequiredVersionContent"></show-info>
 			</uni-forms-item>
 
-			<template v-if="enableUploadPackage && !detailsState">
+			<template v-if="enableUploadPackage && !detailsState && !publishedVaporWgt">
 				<uni-forms-item label="存储选择">
 					<view class="flex">
 						<radio-group @change="e => uniFilePickerProvider = e.detail.value" style="width: 100%;">
@@ -109,7 +109,7 @@
 			<uni-forms-item key="url" name="url" :label="urlLabel" required>
 				<view class="flex" style="flex-direction: column;align-items:flex-start;flex: 1;">
 					<view class="flex" style="width: 100%;">
-						<uni-easyinput :disabled="detailsState" placeholder="下载链接" v-model="formData.url" @input="onPackageUrlInput" :maxlength="-1" />
+						<uni-easyinput :disabled="detailsState || publishedVaporWgt" placeholder="下载链接" v-model="formData.url" @input="onPackageUrlInput" :maxlength="-1" />
 						<text style="margin-left: 10px;color: #2979ff;cursor: pointer;text-decoration: underline;" v-if="formData.url" @click="toUrl(formData.url)">测试下载</text>
 					</view>
 					<text style="margin-top: 10px;font-size: 12px;color: #666;" v-if="formData.url && !detailsState">建议点击【测试下载】能正常下载后，再进行发布</text>
@@ -130,7 +130,7 @@
 				<text v-else-if="sha256Status === 'loading'" class="package-sha256-tip">SHA256 计算中，完成后方可提交…</text>
 				<view v-else class="flex" style="align-items: center;width: 100%;">
 					<text class="package-sha256-fail">SHA256 获取失败</text>
-					<text class="package-sha256-copy" @click="regenerateSha256InEdit">重新生成</text>
+					<text v-if="!publishedVaporWgt" class="package-sha256-copy" @click="regenerateSha256InEdit">重新生成</text>
 				</view>
 			</uni-forms-item>
 
@@ -177,11 +177,17 @@
 				<show-info :content="mandatoryContent"></show-info>
 			</uni-forms-item>
 			<uni-forms-item name="stable_publish" label="上线发行">
-			<switch :disabled="detailsState"
+			<switch :disabled="detailsState || submitting"
 				@change="binddata('stable_publish', $event.detail.value)"
 					:checked="formData.stable_publish" />
 				<show-info v-if="isStable" :content="stablePublishContent"></show-info>
 				<show-info v-else :content="stablePublishContent2"></show-info>
+			</uni-forms-item>
+			<uni-forms-item v-if="isVaporWgt(formData) && formData.wgt_diff" label="差量 WGT">
+				<wgt-diff-panel :pack="formData.wgt_diff" @download="toUrl" />
+			</uni-forms-item>
+			<uni-forms-item v-if="diffEligible" label="生成差量 WGT">
+				<wgt-diff-panel v-model:checked="generateDiff" :base="diffBase" :status="diffBaseStatus" :disabled="submitting" />
 			</uni-forms-item>
 			<uni-forms-item name="create_date" label="上传时间">
 				<uni-dateformat format="yyyy-MM-dd hh:mm:ss" :date="formData.create_date" :threshold="[0, 0]" />
@@ -205,6 +211,7 @@
 <script setup>
 	import {
 		ref,
+		computed,
 		watch,
 		getCurrentInstance
 	} from 'vue';
@@ -214,14 +221,18 @@
 	} from '@dcloudio/uni-app';
 	import showInfo from '../components/show-info.vue';
 	import versionContents from '../components/version-contents.vue';
+	import wgtDiffPanel from '../components/wgt-diff-panel.vue';
 	import {
 		useVersionForm,
+		useWgtRelease,
 		fields
 	} from '../use-version-form.js';
 	import {
 		deepClone,
 		appVersionListDbName,
 		confirmDeleteVersionRecords,
+		callWgtRelease,
+		isVaporWgt,
 		compare
 	} from '../utils.js';
 
@@ -299,6 +310,11 @@
 	const originalPackageState = ref(null); // 与原记录一同恢复的摘要来源绑定
 	const detailsState = ref(true) // 查看状态
 	const submitting = ref(false) // 提交进行中：防止离开页面时的兜底标记与提交写库竞态
+	const publishedVaporWgt = computed(() => isVaporWgt(originalData.value) &&
+		(isStable.value || !!originalData.value.wgt_published_at))
+	const { base: diffBase, baseStatus: diffBaseStatus, generateDiff, eligible: diffEligible,
+		getPublishOptions, publishDraft } = useWgtRelease(formData,
+		() => !detailsState.value && !isStable.value && formData.value.stable_publish === true)
 
 	let formDataId = ''
 
@@ -388,6 +404,8 @@
 	 * 触发表单提交
 	 */
 	function submit() {
+		if (submitting.value) return
+		submitting.value = true
 		uni.showLoading({
 			mask: true
 		})
@@ -404,9 +422,9 @@
 			validateMinRequiredVersion(res, compare)
 			if (isWGT.value) delete res.min_required_version
 			// 校验本次上传的包后缀与蒸汽模式标记匹配（防止先上传普通 wgt 再勾选蒸汽模式等操作发布坏包）
-			ensurePackageExt()
+			if (!publishedVaporWgt.value) ensurePackageExt()
 			// 需校验 SHA256 的记录必须携带摘要提交（计算中/缺失时抛出异常中断）
-			ensurePackageSha256(res)
+			if (!publishedVaporWgt.value) ensurePackageSha256(res)
 			// 链接必填（上传安装包会自动填充），防止手动清空后提交空链接记录
 			if (!res.url) {
 				uni.showModal({
@@ -420,15 +438,16 @@
 					item.priority = parseFloat(item.priority)
 				})
 			}
-			submitForm(res)
+			return submitForm(res)
 		}).catch((errors) => {
+		}).finally(() => {
+			submitting.value = false
 			uni.hideLoading()
 		})
 	}
 
 	async function submitForm(value) {
 		// SHA256 提交校验已在 submit() 中统一执行，此处不再重复，避免 submitting 置位后再抛异常导致页面卡死
-		submitting.value = true
 		// 补充非表单项数据（蒸汽模式标记、安装包SHA256、文件ID与存储域名，蒸汽模式 wgt 或开启校验的 APK 携带 SHA256）
 		value.is_vapor = isWGT.value && formData.value.is_vapor === true
 		// verify_sha256 仅 Android APK 生效（iOS/Harmony 无上传入口）
@@ -439,8 +458,30 @@
 		// 本会话产生的废弃文件（被替换的原包、× 移除的新包）随记录更新原子入库，由清理入口统一删除
 		value.obsolete_file_ids = formData.value.obsolete_file_ids || []
 		const collectionDB = db.collection(dbCollectionName)
+		if (isVaporWgt(value)) {
+			const online = value.stable_publish === true
+			delete value.stable_publish
+			for (const key of ['wgt_diff', 'wgt_published_at', 'wgt_draft_updated_at']) delete value[key]
+			for (const key of ['appid', 'type', 'platform', 'version', 'is_vapor', 'isVapor', 'create_date']) delete value[key]
+			if (publishedVaporWgt.value) {
+				for (const key of ['url', 'file_id', 'file_domain', 'sha256']) delete value[key]
+			}
+			try {
+				const options = online && !isStable.value ? getPublishOptions() : null
+				await collectionDB.doc(formDataId).update(value)
+				sessionUploadedFiles.value = []
+				if (options) await publishDraft(formDataId, options)
+				else if (!online && isStable.value) await callWgtRelease('unpublishWgtVersion', { id: formDataId })
+				uni.showToast({ title: '修改成功' })
+				proxy.getOpenerEventChannel().emit('refreshData')
+				setTimeout(() => uni.navigateBack(), 500)
+			} catch (error) {
+				uni.showModal({ content: error.message || error.errMsg || '提交失败', showCancel: false })
+			}
+			return
+		}
 		// 使用 clientDB 提交数据
-		collectionDB.doc(formDataId).update(value).then(async (res) => {
+		await collectionDB.doc(formDataId).update(value).then(async () => {
 			// 提交成功即会话结束：本会话的废弃标记已随记录入库，
 			// 清空会话记录，防止其后（navigateBack 前的操作窗口内）误触发取消编辑的标记逻辑
 			sessionUploadedFiles.value = []
@@ -528,7 +569,20 @@
 		// 纳入库中原文件（originalData）与本会话上传过的所有包（含被 × 移除的，其废弃标记仅在本地），两者可能分属不同存储
 		const records = [originalData.value]
 		if (sessionUploadedFiles.value.length) records.push(formData.value)
-		confirmDeleteVersionRecords(records, () => {
+		confirmDeleteVersionRecords(records, async (deleteFiles, managed) => {
+			if (managed.length) {
+				if (deleteFiles && sessionUploadedFiles.value.length) {
+					await db.collection(dbCollectionName).doc(formDataId).update({
+						obsolete_file_ids: buildObsoleteFileList(originalData.value.obsolete_file_ids)
+					})
+				}
+				const result = await callWgtRelease('deleteWgtVersion', { id: formDataId, deleteFiles })
+				sessionUploadedFiles.value = []
+				uni.showToast({ title: result.cleanupPending ? '记录已删除，文件待清理' : '删除成功', icon: 'none' })
+				proxy.getOpenerEventChannel().emit('refreshData')
+				uni.navigateBack()
+				return
+			}
 			return new Promise((resolve, reject) => {
 				uni.showLoading({
 					mask: true
@@ -571,7 +625,7 @@
 		}
 		try {
 			const latestStableRes = await db.collection(dbCollectionName).where(where).get()
-			return latestStableRes.result.data.find(item => item.platform.toString() === formData.value.platform
+			return latestStableRes.result.data.find(item => isVaporWgt(item) === isVaporWgt(formData.value) && item.platform.toString() === formData.value.platform
 				.toString());
 		} catch (e) {
 			// 查询失败不阻断详情页加载（提交时会经 latestStableData 兜底判断）

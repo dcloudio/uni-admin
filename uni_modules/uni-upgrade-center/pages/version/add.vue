@@ -169,15 +169,18 @@
 				<show-info :content="mandatoryContent"></show-info>
 			</uni-forms-item>
 			<uni-forms-item name="stable_publish" label="上线发行">
-				<switch @change="binddata('stable_publish', $event.detail.value)" :checked="formData.stable_publish" />
+				<switch :disabled="submitting" @change="binddata('stable_publish', $event.detail.value)" :checked="formData.stable_publish" />
 				<show-info :content="stablePublishContent2"></show-info>
+			</uni-forms-item>
+			<uni-forms-item v-if="diffEligible" label="生成差量 WGT">
+				<wgt-diff-panel v-model:checked="generateDiff" :base="diffBase" :status="diffBaseStatus" :disabled="submitting" />
 			</uni-forms-item>
 			<uni-forms-item v-show="false" name="type" label="安装包类型">
 				<uni-data-checkbox v-model="formData.type" :localdata="formOptions.type_localdata" />
 			</uni-forms-item>
 			<view class="uni-button-group">
 				<button type="primary" class="uni-button" style="width: 100px;" @click="submit"
-					:disabled="submitting || (needSha256 && sha256Loading)">发布</button>
+					:disabled="submitting || !!savedDraftId || (needSha256 && sha256Loading)">发布</button>
 				<button type="warn" class="uni-button" style="width: 100px;margin-left: 15px;" @click="back">取消</button>
 			</view>
 		</uni-forms>
@@ -196,13 +199,16 @@
 	} from '@dcloudio/uni-app';
 	import showInfo from '../components/show-info.vue';
 	import versionContents from '../components/version-contents.vue';
+	import wgtDiffPanel from '../components/wgt-diff-panel.vue';
 	import {
 		useVersionForm,
+		useWgtRelease,
 		fields,
 		platform_Android
 	} from '../use-version-form.js';
 	import {
 		appVersionListDbName,
+		isVaporWgt,
 		compare,
 		groupFilesByDomain,
 		deleteFileGroups
@@ -286,7 +292,10 @@
 	const latestVersion = ref('0.0.0');
 	const lastVersionId = ref('');
 	const submitting = ref(false); // 提交进行中：防止离开页面时的兜底删除与提交竞态
+	const savedDraftId = ref('');
 	const androidPackageState = ref(null);
+	const { base: diffBase, baseStatus: diffBaseStatus, generateDiff, eligible: diffEligible,
+		getPublishOptions, publishDraft } = useWgtRelease(formData, () => formData.value.stable_publish === true);
 
 	onLoad(async ({
 		appid,
@@ -397,7 +406,7 @@
 		latestVersion.value = '0.0.0';
 		lastVersionId.value = ''
 
-		const data = getData(latestStableData.value, os)[0]
+		const data = getData(latestStableData.value, os).find(item => isVaporWgt(item) === isVaporWgt(formData.value))
 
 		if (data) {
 			const {
@@ -440,6 +449,8 @@
 	 * 触发表单提交
 	 */
 	function submit() {
+		if (submitting.value || savedDraftId.value) return
+		submitting.value = true
 		uni.showLoading({
 			mask: true
 		})
@@ -492,16 +503,42 @@
 					item.priority = parseFloat(item.priority)
 				})
 			}
-			submitForm(res)
+			return submitForm(res)
 		}).catch((errors) => {
+			if (errors?.wgtRelease) uni.showModal({ content: errors.message, showCancel: false })
+		}).finally(() => {
+			submitting.value = false
 			uni.hideLoading()
 		})
 	}
 
 	async function submitForm(value) {
-		submitting.value = true
 		value = createCenterRecord(value)
 		const collectionDB = db.collection(dbCollectionName)
+		if (isVaporWgt(value)) {
+			const online = value.stable_publish === true
+			try {
+				const options = online ? getPublishOptions() : null
+				const { result } = await collectionDB.add({ ...value, stable_publish: false })
+				sessionUploadedFiles.value = []
+				savedDraftId.value = result?.id || ''
+				if (!savedDraftId.value) throw new Error('保存草稿未返回记录 ID，请刷新列表确认')
+				if (online) await publishDraft(savedDraftId.value, options)
+				setCloudStorageConfig({ provider: uniFilePickerProvider.value, domain: domain.value })
+				uni.showToast({ title: online ? '发布成功' : '草稿已保存' })
+				proxy.getOpenerEventChannel().emit('refreshData')
+				setTimeout(() => uni.navigateBack(), 500)
+			} catch (error) {
+				if (!savedDraftId.value) throw Object.assign(new Error(error.errMsg || error.message || '保存草稿失败'), { wgtRelease: true })
+				proxy.getOpenerEventChannel().emit('refreshData')
+				uni.showModal({
+					content: `草稿已保存。${error.message || '发布失败'}，请在详情页确认状态或继续发布。`,
+					showCancel: false,
+					success: () => uni.redirectTo({ url: `./detail?id=${encodeURIComponent(savedDraftId.value)}` })
+				})
+			}
+			return
+		}
 		// uni-stat 会创建这些字段 appid
 		let recordCreateByUniStat = []
 		if (!isWGT.value) {
@@ -523,7 +560,7 @@
 		}
 
 		// 使用 clientDB 提交数据
-		dbOperate.then(async (res) => {
+		await dbOperate.then(async () => {
 			// 提交成功即会话结束：本会话的废弃标记已随记录入库，
 			// 清空会话记录，防止其后（navigateBack 前的操作窗口内）误触发取消发布的删除逻辑
 			sessionUploadedFiles.value = []

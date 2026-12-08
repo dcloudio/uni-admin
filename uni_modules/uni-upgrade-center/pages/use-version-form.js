@@ -18,6 +18,7 @@ import {
 	isSamePackageSha256Source,
 	isValidPackageSha256
 } from './package-sha256.js';
+import { callWgtRelease, isVaporWgt } from './utils.js';
 
 export const platform_iOS = 'iOS';
 export const platform_Android = 'Android';
@@ -38,7 +39,62 @@ function getValidator(fields) {
 }
 
 export const fields =
-	'appid,name,title,contents,is_update_prompt,update_prompt,update_prompt_content,platform,type,version,min_uni_version,min_required_version,url,stable_publish,is_silently,is_mandatory,is_vapor,isVapor,sha256,verify_sha256,file_id,file_domain,obsolete_file_ids,create_date,store_list'
+	'appid,name,title,contents,is_update_prompt,update_prompt,update_prompt_content,platform,type,version,min_uni_version,min_required_version,url,stable_publish,is_silently,is_mandatory,is_vapor,isVapor,sha256,verify_sha256,file_id,file_domain,obsolete_file_ids,create_date,store_list,wgt_diff,wgt_published_at'
+
+export function useWgtRelease(formData, canPublish) {
+	const base = ref(null)
+	const generateDiff = ref(false)
+	const baseStatus = ref('')
+	const platform = computed(() => [].concat(formData.value.platform || [])[0])
+	const eligible = computed(() => canPublish() && isVaporWgt(formData.value) &&
+		[platform_Android, platform_iOS].includes(platform.value) &&
+		!!formData.value.file_id && isValidPackageSha256(formData.value.sha256))
+	let sequence = 0
+	let lastIntent = '', requestId = ''
+
+	async function loadDiffBase(reset = true) {
+		const current = ++sequence
+		base.value = null
+		baseStatus.value = ''
+		if (reset) generateDiff.value = false
+		if (!eligible.value) return
+		baseStatus.value = 'loading'
+		try {
+			const result = await callWgtRelease('getWgtDiffBase', { appid: formData.value.appid, platform: platform.value })
+			if (current !== sequence) return
+			base.value = result.base
+			baseStatus.value = result.base ? 'ready' : 'empty'
+		} catch (error) {
+			if (current !== sequence) return
+			baseStatus.value = error.message
+		}
+	}
+
+	watch(() => [eligible.value, platform.value, formData.value.file_id, formData.value.url, formData.value.sha256],
+		() => loadDiffBase(), { immediate: true })
+
+	function getPublishOptions() {
+		if (generateDiff.value && !base.value) throw new Error('请先确认差量基准')
+		return { generateDiff: generateDiff.value, ...(generateDiff.value ? { baseVersionId: base.value._id } : {}) }
+	}
+
+	async function publishDraft(id, options) {
+		const intent = JSON.stringify([id, options])
+		if (intent !== lastIntent) {
+			lastIntent = intent
+			requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+		}
+		if (options.generateDiff) uni.showLoading({ title: '正在制作差量 WGT 更新包', mask: true })
+		try {
+			return await callWgtRelease('publishWgtVersion', { id, ...options, requestId })
+		} catch (error) {
+			if (error.message.includes('基准版本已变化')) loadDiffBase()
+			throw error
+		}
+	}
+
+	return { base, baseStatus, generateDiff, eligible, loadDiffBase, getPublishOptions, publishDraft }
+}
 
 /**
  * 新增/编辑版本页面共用逻辑（原 mixin 改写为组合式 API，兼容 vue3 蒸汽模式）
