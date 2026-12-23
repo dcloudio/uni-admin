@@ -87,8 +87,38 @@ export async function deleteFileGroups(groups) {
 	return deletedFiles
 }
 
+async function confirmDeleteWgtBases(records) {
+	const ids = [...new Set(records.map(record => record._id))]
+	const db = uniCloud.database()
+	let result
+	uni.showLoading({ title: '正在检查差量引用', mask: true })
+	try {
+		// 包括已下线的差量版本，但排除本次一并删除的版本。
+		const res = await db.collection(appVersionListDbName).where({
+			'wgt_diff.base_version_id': db.command.in(ids),
+			_id: db.command.nin(ids)
+		}).field('version,platform').limit(5).get({ getCount: true })
+		result = res.result
+		if (result.errCode) throw new Error(result.errMsg || '查询差量引用失败')
+	} finally {
+		uni.hideLoading()
+	}
+	if (!result.data.length) return true
+	const versions = result.data.map(({ version, platform }) =>
+		`${version}（${platform[0] === 'Harmony' ? '鸿蒙 Next' : platform[0]}）`)
+	if (result.count > versions.length) versions.push(`等共 ${result.count} 个差量包`)
+	const { confirm } = await uni.showModal({
+		title: ids.length === 1 ? `删除基准版本 ${records[0].version}` : '删除所选版本',
+		content: `以下差量包使用了待删除的基准版本：\n${versions.join('\n')}\n\n删除后不影响已有差量包的下发和安装，但将无法重新生成这些差量包。是否继续删除？`,
+		confirmText: '继续删除',
+		cancelText: '取消',
+		confirmColor: '#dd524d'
+	})
+	return confirm
+}
+
 /**
- * 删除版本记录的确认交互：一次选择同时决定是否同步删除云存储中的安装包文件
+ * 选择是否同步删除安装包；删除被引用的蒸汽 WGT 基准前需再次确认。
  * 普通记录沿用现有文件清单，蒸汽 WGT 的全量包和差量包由云函数清理。
  * 仅 file_id 可识别的文件会被同步删除（历史记录无 file_id 时仅删记录，文件需在 uniCloud web 控制台手动清理）
  * @param {Array} records 待删除的记录列表（需含 file_id、file_domain、obsolete_file_ids 字段）
@@ -111,9 +141,15 @@ export function confirmDeleteVersionRecords(records, deleteRecords, popover) {
 		// #ifdef H5
 		popover,
 		// #endif
-		success: ({
-			tapIndex
-		}) => {
+		success: async ({ tapIndex }) => {
+			if (managed.length) {
+				try {
+					if (!(await confirmDeleteWgtBases(managed))) return
+				} catch (error) {
+					uni.showModal({ content: `无法确认差量引用，已取消删除。${error.errMsg || error.message || '请稍后重试'}`, showCancel: false })
+					return
+				}
+			}
 			// 先删记录、成功后再删文件，避免文件已删而记录删除失败的中间态
 			deleteRecords(tapIndex === 1, managed).then(() => {
 				if (tapIndex !== 1) return

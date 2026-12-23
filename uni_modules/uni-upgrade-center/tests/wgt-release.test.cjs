@@ -69,6 +69,50 @@ test('编辑已有差量沿用原基准，普通保存不制包，重新生成�
 	}
 });
 
+test('删除基准时两种删除方式均需确认，取消或查不到引用状态时不执行删除', async (t) => {
+	const harness = createHarness();
+	t.after(() => harness.dispose());
+	const { uni, db } = harness;
+	const { confirmDeleteVersionRecords } = harness.utils();
+	const base = { _id: 'base', version: '2.1.7', type: 'wgt', isVapor: true };
+	const target = { _id: 'target', version: '2.1.8', type: 'wgt', is_vapor: true,
+		platform: ['Harmony'], wgt_diff: { base_version_id: 'base' } };
+	const deleted = [], prompts = [];
+	let confirm = false, select;
+	uni.showActionSheet = options => { select = options.success; };
+	uni.showModal = options => { prompts.push(options); return Promise.resolve({ confirm }); };
+	db.command = { in: ids => ids, nin: ids => ids };
+	db.collection = () => ({
+		where(query) { this.query = query; return this; },
+		field() { return this; }, limit() { return this; },
+		async get() {
+			const data = [target].filter(row => this.query['wgt_diff.base_version_id'].includes(row.wgt_diff.base_version_id)
+				&& !this.query._id.includes(row._id));
+			return { result: { data, count: data.length } };
+		}
+	});
+	const remove = async files => { deleted.push(files); };
+	confirmDeleteVersionRecords([base], remove);
+	await select({ tapIndex: 0 });
+	assert.match(prompts[0].title, /2\.1\.7/);
+	assert.match(prompts[0].content, /2\.1\.8（鸿蒙 Next）[\s\S]*无法重新生成/);
+	assert.deepEqual(deleted, []);
+	confirm = true;
+	confirmDeleteVersionRecords([base], remove);
+	await select({ tapIndex: 1 });
+	assert.equal(prompts[1].confirmText, '继续删除');
+	assert.deepEqual(deleted, [true]);
+	confirmDeleteVersionRecords([base, target], remove);
+	await select({ tapIndex: 0 });
+	assert.equal(prompts.length, 2);
+	assert.deepEqual(deleted, [true, false]);
+	db.collection = () => { throw new Error('查询失败'); };
+	confirmDeleteVersionRecords([base], remove);
+	await select({ tapIndex: 0 });
+	assert.match(prompts[2].content, /已取消删除/);
+	assert.deepEqual(deleted, [true, false]);
+});
+
 test('差量制作失败后保留全量草稿且不从页面下线旧版', async () => {
 	const harness = createHarness();
 	try {

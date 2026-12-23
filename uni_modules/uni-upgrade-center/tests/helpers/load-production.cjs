@@ -132,6 +132,7 @@ function createHarness({ record = {}, latestRecords = [], watchOrder = 'normal' 
 		for (let i = 0; i < 8; i++) { await Promise.resolve(); await vue.nextTick(); }
 	}
 	return { form, page, requests, inserts, updates, modals, toasts, storageChanges, hooks, settle,
+		uni, db, utils: () => load(path.join(pluginRoot, 'pages/utils.js')),
 		load: name => scope.run(() => Promise.all(hooks.onLoad.map(fn => fn(name)))),
 		setStoredRecord(value) { storedRecord = JSON.parse(JSON.stringify(value)); },
 		dispose: () => scope.stop() };
