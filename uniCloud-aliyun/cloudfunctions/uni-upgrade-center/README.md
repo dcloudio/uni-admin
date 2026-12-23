@@ -2,11 +2,13 @@
 
 `uni-upgrade-center` 接收 App 的查版请求，也为 uni-admin 提供版本发布和包文件管理接口。
 
+全量发布、差量生成、基准版本管理及删除影响见 [WGT 与 WGTU 更新指南](./WGT.md)。
+
 ## 查版结果
 
 | `code` | 客户端拿到什么 |
 | --- | --- |
-| `101` | WGT 更新。顶层 `url` 和 `sha256` 对应本次选中的包。命中差量才附 `wgt_diff`。见[差量匹配](./README-build-wgt-diff.md#差量匹配)。 |
+| `101` | WGT 更新。顶层 `url` 和 `sha256` 对应本次选中的包。命中差量才附 `wgt_diff`。见[差量匹配](./WGT.md#差量匹配)。 |
 | `102` | 原生整包更新。`url` 可为下载链接或应用商店跳转地址。 |
 | `0` | 查到已上线记录，但当前请求没有可用更新。 |
 | `-101` | 当前 AppID 和平台下查不到已上线记录。 |
@@ -19,11 +21,7 @@
 2. **选候选并比较版本。** 整包比 `appVersion` 新，且满足下表的强制优先条件时，先选整包，即使客户端已有更高版本的 WGT。其余情况选版本号较大的候选，同版优先 WGT。选中的版本通常须同时大于 `appVersion` 和 `wgtVersion`。只有前述强制优先的整包可跳过 `wgtVersion` 比较。
 3. **决定实际下发的包。** 候选通过版本比较后，整包可直接进入返回前的摘要检查。若候选是 WGT，且有比 `appVersion` 更新的整包满足下表的整包返回强制条件，改发整包。其余情况下，WGT 需填写 `min_uni_version` 且该值不高于 `appVersion` 才能下发。WGT 最低基座不满足时，可回退到比 `appVersion` 新的整包，无需再和 `wgtVersion` 比较。最终无可用包返回 `0`。
 
-| WGT 客户端模式 | 可参与决策的 WGT |
-| --- | --- |
-| `is_vapor === true` | 仅蒸汽 WGT。记录的 `is_vapor` 或历史字段 `isVapor` 为 `true` 即视为蒸汽。 |
-| 非蒸汽 uni-app x Android | 无。 |
-| 其他非蒸汽客户端 | 仅普通 WGT。 |
+客户端模式与 WGT 的匹配规则见 [WGT 查版排查](./WGT.md#查版排查)。
 
 | 强制判定用在哪一步 | `is_mandatory` 未设为 `true` 时的条件 |
 | --- | --- |
@@ -44,7 +42,7 @@
 | `appVersion` | 必填字符串，当前原生 App 版本号。 |
 | `wgtVersion` | 必填字符串，当前生效的资源版本号。 |
 | `is_uniapp_x`、`is_vapor` | 可选，默认 `false`。直接调用只认布尔值 `true`，URL 化也识别字符串 `'true'`。 |
-| `wgt_base_sha256` | 可选字符串，当前资源版本对应的基准全量 WGT 的 SHA256。见[差量匹配](./README-build-wgt-diff.md#差量匹配)。 |
+| `wgt_base_sha256` | 可选字符串，当前资源版本对应的基准全量 WGT 的 SHA256。见[差量匹配](./WGT.md#差量匹配)。 |
 
 | 调用方式 | 查版平台来源 | 缺省或无法识别 |
 | --- | --- | --- |
@@ -69,14 +67,10 @@
 | `setNewAppData` | `UPDATE_OPENDB_APP_LIST` | 传 `id`、`value`，补写 `create_date` 后写入应用登记表，返回数据库写入结果。 |
 | `getFileSha256` | `UPDATE_OPENDB_APP_VERSIONS` | 传 `fileID`、可选 `domain`，成功返回 `{ success: true, sha256 }`。也支持平铺参数，顶层字段优先。 |
 | `deleteFile` | `DELETE_OPENDB_APP_VERSIONS` | 传 `fileList` 数组、可选 `domain`。内置存储返回平台结果，扩展存储返回 `success`，抛错时附 `errMsg`。 |
-| `getWgtDiffBase` | `READ_OPENDB_APP_VERSIONS` | 传 `appid`、`platform`，成功返回 `success` 和当前基准 `base`，其值为 `{ _id, version }` 或 `null`。 |
-| `publishWgtVersion` | `UPDATE_OPENDB_APP_VERSIONS` | 传版本 `id`、布尔值 `generateDiff`、`requestId`。`false` 保留已有差量；`true` 须传 `baseVersionId`，首次生成用当前上线基准，重新生成用原基准。已在线版本重新生成还须传 `rebuildOnly: true`。成功返回 `success`、`id` 和可选的 `wgt_diff`。 |
-| `unpublishWgtVersion` | `UPDATE_OPENDB_APP_VERSIONS` | 传 `id`，下线蒸汽 WGT，成功返回 `{ success: true }`。 |
-| `deleteWgtVersion` | `DELETE_OPENDB_APP_VERSIONS` | 传 `id`、布尔值 `deleteFiles`，仅删除线下蒸汽 WGT，成功返回 `success` 和 `cleanupPending`。 |
-| `cleanupWgtReleaseFiles` | `DELETE_OPENDB_APP_VERSIONS` | 无业务参数，分批清理待删产物，成功返回 `success` 和 `cleanupPending`。 |
-| `buildWgtDiff` | `UPDATE_OPENDB_APP_VERSIONS` | 独立制包并上传。见[独立制包 API](./README-build-wgt-diff.md#独立制包-api)。 |
 
 两个 `getApp*` 查询命中时附 `success: true`，无记录时返回 `{ success: false }`。
+
+蒸汽 WGT 的基准查询、发布、下线、删除、清理及独立制包的参数和权限见 [WGT 发布管理接口](./WGT.md#发布管理接口)。
 
 ## 文件运维与本地检查
 
@@ -88,4 +82,4 @@
 node --test tests/check-version.test.js tests/get-file-sha256.test.js
 ```
 
-发布操作、部署和制包验证见[蒸汽 WGT 发布与差量制包](./README-build-wgt-diff.md)。版本字段定义见[版本表 Schema](../../database/opendb-app-versions.schema.json)。
+部署和制包验证见 [WGT 部署与限制](./WGT.md#部署与限制)。版本字段定义见[版本表 Schema](../../database/opendb-app-versions.schema.json)。
