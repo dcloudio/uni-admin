@@ -58,6 +58,13 @@ export function useWgtRelease(formData, canPublish) {
 		baseStatus.value = ''
 		if (reset) generateDiff.value = false
 		if (!eligible.value) return
+		// 已有差量绑定原基准，当前上线版本可能已经是目标本身。
+		const diff = formData.value.wgt_diff
+		if (diff) {
+			base.value = { _id: diff.base_version_id, version: diff.base_version }
+			baseStatus.value = 'ready'
+			return
+		}
 		baseStatus.value = 'loading'
 		try {
 			const result = await callWgtRelease('getWgtDiffBase', { appid: formData.value.appid, platform: platform.value })
@@ -124,7 +131,7 @@ export function useVersionForm(formRef) {
 	const verifySha256Content = '开启后仅 uni-app x 客户端会在安装前校验安装包 SHA256；uni1 客户端不支持运行时校验，将忽略此开关'
 	const stablePublishContent = '将线上发行包变更为下线'
 	const stablePublishContent2 = '使用本包替换当前线上发行版'
-	const minUniVersionContent = '上次使用新Api或打包新模块的App版本'
+	const minUniVersionContent = '运行此 WGT 所需的最低原生 App 版本，不是差量基准版本。低于此版本的客户端不会收到本次 WGT 更新。'
 	const minRequiredVersionContent = '当前 App 版本低于此版本时强制升级；等于此版本时不强制。仅原生 App 安装包生效'
 	const priorityContent = '检查更新时，按照优先级从大到小依次尝试跳转商店。如果都跳转失败，则会打开浏览器使用下载链接下载apk安装包'
 	const uploadFileDir = '/upgrade-center'

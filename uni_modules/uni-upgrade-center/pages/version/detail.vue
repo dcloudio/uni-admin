@@ -183,11 +183,10 @@
 				<show-info v-if="isStable" :content="stablePublishContent"></show-info>
 				<show-info v-else :content="stablePublishContent2"></show-info>
 			</uni-forms-item>
-			<uni-forms-item v-if="isVaporWgt(formData) && formData.wgt_diff" label="差量 WGT">
-				<wgt-diff-panel :pack="formData.wgt_diff" @download="toUrl" />
-			</uni-forms-item>
-			<uni-forms-item v-if="diffEligible" label="生成差量 WGT">
-				<wgt-diff-panel v-model:checked="generateDiff" :base="diffBase" :status="diffBaseStatus" :disabled="submitting" />
+			<uni-forms-item v-if="isVaporWgt(formData) && (formData.wgt_diff || diffEligible)"
+				:label="formData.wgt_diff ? '差量 WGT' : '生成差量 WGT'">
+				<wgt-diff-panel v-model:checked="generateDiff" :pack="formData.wgt_diff" :base="diffBase"
+					:status="diffBaseStatus" :disabled="submitting" @download="toUrl" />
 			</uni-forms-item>
 			<uni-forms-item name="create_date" label="上传时间">
 				<uni-dateformat format="yyyy-MM-dd hh:mm:ss" :date="formData.create_date" :threshold="[0, 0]" />
@@ -314,7 +313,7 @@
 		(isStable.value || !!originalData.value.wgt_published_at))
 	const { base: diffBase, baseStatus: diffBaseStatus, generateDiff, eligible: diffEligible,
 		getPublishOptions, publishDraft } = useWgtRelease(formData,
-		() => !detailsState.value && !isStable.value && formData.value.stable_publish === true)
+		() => !detailsState.value && formData.value.stable_publish === true && (!isStable.value || !!formData.value.wgt_diff))
 
 	let formDataId = ''
 
@@ -467,7 +466,8 @@
 				for (const key of ['url', 'file_id', 'file_domain', 'sha256']) delete value[key]
 			}
 			try {
-				const options = online && !isStable.value ? getPublishOptions() : null
+				const options = online && (!isStable.value || generateDiff.value) ? getPublishOptions() : null
+				if (options && isStable.value) options.rebuildOnly = true
 				await collectionDB.doc(formDataId).update(value)
 				sessionUploadedFiles.value = []
 				if (options) await publishDraft(formDataId, options)

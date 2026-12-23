@@ -208,12 +208,14 @@ function receiptResult(receipt, intent) {
   return receipt.result;
 }
 
-async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId }, dependencies) {
+async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId, rebuildOnly = false }, dependencies) {
   if (!validId(id) || !validId(requestId) || typeof generateDiff !== 'boolean'
-    || (baseVersionId !== undefined && !validId(baseVersionId))) throw new Error('发布参数无效');
+    || typeof rebuildOnly !== 'boolean' || (rebuildOnly && !generateDiff)
+    || ((generateDiff || baseVersionId !== undefined) && !validId(baseVersionId))) throw new Error('发布参数无效');
+  if (generateDiff && baseVersionId === id) throw new Error('不能以目标版本自身作为差量基准');
   const { db, cloud, spaceInfo } = dependencies;
   const receiptId = key('publish', id, requestId);
-  const intent = JSON.stringify([generateDiff, generateDiff ? baseVersionId || null : null]);
+  const intent = JSON.stringify(rebuildOnly ? [true, baseVersionId, true] : [generateDiff, generateDiff ? baseVersionId : null]);
   const receipt = await readRelease(db, receiptId);
   if (receipt) return receiptResult(receipt, intent);
 
@@ -222,53 +224,61 @@ async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId },
   try {
     const target = await read(db, id);
     const { appid, platform } = releaseCoordinates(target);
-    if (target.stable_publish === true) throw new Error('该版本已上线');
+    if (rebuildOnly && (target.stable_publish !== true || !target.wgt_diff)) throw new Error('仅可原地重制当前上线版本的已有差量包');
+    if (!rebuildOnly && target.stable_publish === true) throw new Error('该版本已上线');
     if (!validVersion(target.version) || typeof target.sha256 !== 'string' || !sha256.test(target.sha256)) {
       throw new Error('目标版本号或全量包 SHA256 无效');
     }
     packageURL(target.url);
 
-    const { head, base } = await readHead(db, appid, platform, true);
-    if (generateDiff && (!base || base._id !== baseVersionId)) throw new Error('基准版本已变化，请刷新后重新提交');
-    if (base && (!validVersion(base.version) || compareVersions(target.version, base.version) <= 0)) {
+    const { head, base: online } = await readHead(db, appid, platform, true);
+    if (rebuildOnly && head.version_id !== id) throw new Error('目标不是当前上线版本，请刷新后重试');
+    if (!rebuildOnly && online && (!validVersion(online.version) || compareVersions(target.version, online.version) <= 0)) {
       throw new Error('目标版本必须大于当前上线版本');
     }
+    let base;
     if (generateDiff) {
+      const saved = target.wgt_diff;
+      if (saved) {
+        if (saved.base_version_id !== baseVersionId) throw new Error('重制差量必须使用原基准版本');
+        if (saved.protocol !== 1 || saved.target_sha256 !== target.sha256.toLowerCase()) throw new Error('原差量与目标全量包不匹配');
+        // 原基准可以已下线，但不能换成其他历史版本或替换过的全量包。
+        base = online?._id === baseVersionId ? online : await read(db, baseVersionId);
+        if (!matches(base, appid, platform) || base._id !== baseVersionId || !validVersion(base.version)
+          || base.version !== saved.base_version || compareVersions(target.version, base.version) <= 0
+          || typeof base.sha256 !== 'string' || base.sha256.toLowerCase() !== saved.base_sha256) {
+          throw new Error('原基准版本不可用或已变化，无法重制差量包');
+        }
+      } else {
+        if (online?._id !== baseVersionId) throw new Error('基准版本已变化，请刷新后重新提交');
+        base = online;
+      }
       if (typeof base.sha256 !== 'string' || !sha256.test(base.sha256)) throw new Error('基准全量包 SHA256 无效');
       const [baseURL, targetURL] = await Promise.all([releaseSource(base, dependencies), releaseSource(target, dependencies)]);
-      const reusable = target.wgt_diff;
-      if (reusable?.protocol === 1 && reusable.base_version_id === base._id && reusable.base_version === base.version
-        && reusable.base_sha256 === base.sha256.toLowerCase() && reusable.target_sha256 === target.sha256.toLowerCase()
-        && reusable.file_domain === '' && reusable.file_id === reusable.url && managedFile(reusable, spaceInfo)
-        && typeof reusable.sha256 === 'string' && sha256.test(reusable.sha256)
-        && Number.isSafeInteger(reusable.size) && reusable.size > 0) {
-        diff = reusable;
-      } else {
-        const origins = builtinOrigins(spaceInfo);
-        if (!origins.length) throw new Error('无法确定当前服务空间的差量存储地址');
-        const buildId = 'wgt-release-build-' + randomUUID();
-        const cloudPath = 'upgrade-diff/' + appid + '/' + buildId + '/diff.wgt';
-        const files = origins.map((origin) => ({ file_id: origin + '/' + cloudPath, file_domain: '' }));
-        const artifact = await buildFromSources({ appid, platform, base, target, baseURL, targetURL }, {
-          cloud, cloudPath,
-          beforeUpload: async () => {
-            await db.collection(versions).add({ _id: buildId, wgt_release: cleanupTask(files, Date.now() + cleanupDelay) });
-            attemptId = buildId;
-          },
-          getFileTempURL: (fileID) => {
-            if (!managedFile({ file_id: fileID }, spaceInfo)) throw new Error('差量文件未上传到当前服务空间');
-            return fileID;
-          },
-          onUploaded: (fileID) => db.collection(versions).doc(buildId).update({
-            'wgt_release.files': [{ file_id: fileID, file_domain: '' }],
-          }),
-        });
-        diff = {
-          protocol: 1, base_version_id: base._id, base_version: base.version,
-          base_sha256: base.sha256.toLowerCase(), target_sha256: target.sha256.toLowerCase(),
-          file_id: artifact.fileID, url: artifact.url, file_domain: '', sha256: artifact.sha256, size: artifact.size,
-        };
-      }
+      const origins = builtinOrigins(spaceInfo);
+      if (!origins.length) throw new Error('无法确定当前服务空间的差量存储地址');
+      const buildId = 'wgt-release-build-' + randomUUID();
+      const cloudPath = 'upgrade-diff/' + appid + '/' + buildId + '/diff.wgt';
+      const files = origins.map((origin) => ({ file_id: origin + '/' + cloudPath, file_domain: '' }));
+      const artifact = await buildFromSources({ appid, platform, base, target, baseURL, targetURL }, {
+        cloud, cloudPath,
+        beforeUpload: async () => {
+          await db.collection(versions).add({ _id: buildId, wgt_release: cleanupTask(files, Date.now() + cleanupDelay) });
+          attemptId = buildId;
+        },
+        getFileTempURL: (fileID) => {
+          if (!managedFile({ file_id: fileID }, spaceInfo)) throw new Error('差量文件未上传到当前服务空间');
+          return fileID;
+        },
+        onUploaded: (fileID) => db.collection(versions).doc(buildId).update({
+          'wgt_release.files': [{ file_id: fileID, file_domain: '' }],
+        }),
+      });
+      diff = {
+        protocol: 1, base_version_id: base._id, base_version: base.version,
+        base_sha256: base.sha256.toLowerCase(), target_sha256: target.sha256.toLowerCase(),
+        file_id: artifact.fileID, url: artifact.url, file_domain: '', sha256: artifact.sha256, size: artifact.size,
+      };
     }
 
     return await transact(db, async (tx) => {
@@ -282,29 +292,36 @@ async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId },
         throw new Error('基准版本已变化，请刷新后重新提交');
       }
       const current = await read(tx, id);
-      if (!matches(current, appid, platform) || current.stable_publish === true || packageIdentity(current) !== packageIdentity(target)) {
-        throw new Error('目标草稿已变化，请刷新后重新提交');
+      if (!matches(current, appid, platform) || (current.stable_publish === true) !== rebuildOnly
+        || packageIdentity(current) !== packageIdentity(target)
+        || (generateDiff && JSON.stringify(current.wgt_diff) !== JSON.stringify(target.wgt_diff))) {
+        throw new Error('目标版本已变化，请刷新后重新提交');
       }
-      if (base) {
-        const previous = await read(tx, base._id);
-        if (!matches(previous, appid, platform) || previous.stable_publish !== true || packageIdentity(previous) !== packageIdentity(base)) {
+      if (base && base._id !== online?._id) {
+        const original = await read(tx, base._id);
+        if (!matches(original, appid, platform) || packageIdentity(original) !== packageIdentity(base)) {
+          throw new Error('原基准版本不可用或已变化，无法重制差量包');
+        }
+      }
+      if (!rebuildOnly && online) {
+        const previous = await read(tx, online._id);
+        if (!matches(previous, appid, platform) || previous.stable_publish !== true || packageIdentity(previous) !== packageIdentity(online)) {
           throw new Error('基准版本已变化，请刷新后重新提交');
         }
-        await tx.collection(versions).doc(base._id).update({ stable_publish: false, wgt_published_at: previous.wgt_published_at || Date.now() });
-      }
-      const previousDiff = current.wgt_diff;
-      if (previousDiff?.file_id && (previousDiff.file_id !== diff?.file_id || previousDiff.file_domain !== diff?.file_domain)) {
-        await tx.collection(versions).add({ _id: 'wgt-release-cleanup-' + randomUUID(), wgt_release: cleanupTask(fileRefs(previousDiff)) });
+        await tx.collection(versions).doc(online._id).update({ stable_publish: false, wgt_published_at: previous.wgt_published_at || Date.now() });
       }
       if (attemptId) {
         const pending = await readRelease(tx, attemptId);
         if (!pending || pending.cleanup_after <= Date.now()) throw new Error('差量制包已超时，请重试');
         await tx.collection(versions).doc(attemptId).remove();
       }
-      const update = { stable_publish: true, wgt_published_at: current.wgt_published_at || Date.now() };
+      const update = rebuildOnly ? {} : { stable_publish: true, wgt_published_at: current.wgt_published_at || Date.now() };
       if (diff) update.wgt_diff = db.command.set(diff);
-      else if (previousDiff) update.wgt_diff = db.command.remove();
       await tx.collection(versions).doc(id).update(update);
+      const previousDiff = current.wgt_diff;
+      if (diff && previousDiff?.file_id && (previousDiff.file_id !== diff.file_id || previousDiff.file_domain !== diff.file_domain)) {
+        await tx.collection(versions).add({ _id: 'wgt-release-cleanup-' + randomUUID(), wgt_release: cleanupTask(fileRefs(previousDiff)) });
+      }
       await tx.collection(versions).doc(head._id).update({ 'wgt_release.version_id': id, 'wgt_release.revision': head.revision + 1 });
       const result = { success: true, id, ...(diff ? { wgt_diff: diff } : {}) };
       await tx.collection(versions).add({ _id: receiptId, wgt_release: { intent, result } });

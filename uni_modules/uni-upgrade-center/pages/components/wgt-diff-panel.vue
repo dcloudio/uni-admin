@@ -14,8 +14,11 @@
 			<button v-if="pack" class="wgt-diff-panel__download" type="primary" size="mini" plain @click="emit('download', pack.url)">
 				下载差量包
 			</button>
-			<switch v-else class="wgt-diff-panel__switch" aria-label="生成差量 WGT" :checked="checked"
-				:disabled="disabled || !base" @change="emit('update:checked', $event.detail.value)" />
+			<view v-if="!pack || base" class="wgt-diff-panel__meta">
+				<text v-if="pack">提交时重新生成</text>
+				<switch class="wgt-diff-panel__switch" :aria-label="pack ? '重新生成差量 WGT' : '生成差量 WGT'" :checked="checked"
+					:disabled="disabled || !base" @change="emit('update:checked', $event.detail.value)" />
+			</view>
 		</view>
 		<view v-if="pack" class="wgt-diff-panel__checksum">
 			<text class="wgt-diff-panel__checksum-label">SHA256</text>
@@ -37,7 +40,7 @@
 	const emit = defineEmits(['download', 'update:checked'])
 	const queryFailed = computed(() => !props.base && !!props.status && !['loading', 'empty'].includes(props.status))
 	const statusMessage = computed(() => {
-		if (props.base) return '保留全量包用于回退'
+		if (props.base) return '基准版本可使用差量包，其他符合条件的版本使用全量包'
 		if (props.status === 'empty') return '暂无上线基准，可发布全量包'
 		if (props.status === 'loading' || !props.status) return '正在查询基准版本…'
 		return props.status

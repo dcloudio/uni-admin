@@ -70,7 +70,7 @@
 | `getFileSha256` | `UPDATE_OPENDB_APP_VERSIONS` | 传 `fileID`、可选 `domain`，成功返回 `{ success: true, sha256 }`。也支持平铺参数，顶层字段优先。 |
 | `deleteFile` | `DELETE_OPENDB_APP_VERSIONS` | 传 `fileList` 数组、可选 `domain`。内置存储返回平台结果，扩展存储返回 `success`，抛错时附 `errMsg`。 |
 | `getWgtDiffBase` | `READ_OPENDB_APP_VERSIONS` | 传 `appid`、`platform`，成功返回 `success` 和当前基准 `base`，其值为 `{ _id, version }` 或 `null`。 |
-| `publishWgtVersion` | `UPDATE_OPENDB_APP_VERSIONS` | 传草稿 `id`、布尔值 `generateDiff`、`requestId`。开启差量时还须传当前 `baseVersionId`。成功返回 `success`、`id` 和可选的 `wgt_diff`。 |
+| `publishWgtVersion` | `UPDATE_OPENDB_APP_VERSIONS` | 传版本 `id`、布尔值 `generateDiff`、`requestId`。`false` 保留已有差量；`true` 须传 `baseVersionId`，首次生成用当前上线基准，重新生成用原基准。已在线版本重新生成还须传 `rebuildOnly: true`。成功返回 `success`、`id` 和可选的 `wgt_diff`。 |
 | `unpublishWgtVersion` | `UPDATE_OPENDB_APP_VERSIONS` | 传 `id`，下线蒸汽 WGT，成功返回 `{ success: true }`。 |
 | `deleteWgtVersion` | `DELETE_OPENDB_APP_VERSIONS` | 传 `id`、布尔值 `deleteFiles`，仅删除线下蒸汽 WGT，成功返回 `success` 和 `cleanupPending`。 |
 | `cleanupWgtReleaseFiles` | `DELETE_OPENDB_APP_VERSIONS` | 无业务参数，分批清理待删产物，成功返回 `success` 和 `cleanupPending`。 |

@@ -10,6 +10,19 @@ const draft = {
   url: 'https://storage.example.test/full.wgt', sha256: 'a'.repeat(64),
 };
 const base = { ...draft, _id: 'base', is_vapor: false, isVapor: true, version: '2.1.6', stable_publish: true };
+const origin = 'https://' + (process.env.UNICLOUD_TEST_SPACE_ID || 'test-space') + '.cdn.bspapp.com';
+const original = { ...draft, _id: 'original', url: origin + '/base.wgt', file_id: origin + '/base.wgt' };
+const target = {
+  ...draft, _id: 'target', version: '2.1.8', url: origin + '/target.wgt', file_id: origin + '/target.wgt',
+  sha256: 'b'.repeat(64), wgt_published_at: 1,
+  wgt_diff: {
+    protocol: 1, base_version_id: original._id, base_version: original.version,
+    base_sha256: original.sha256, target_sha256: 'b'.repeat(64),
+    file_id: origin + '/old.wgt', url: origin + '/old.wgt', file_domain: '', sha256: 'c'.repeat(64), size: 100,
+  },
+};
+const onlineTarget = { ...target, stable_publish: true };
+const rebuild = { id: target._id, generateDiff: true, baseVersionId: original._id, requestId: 'rebuild' };
 
 function call(action, params, permission) {
   const now = Math.floor(Date.now() / 1000);
@@ -54,8 +67,87 @@ test('基准变化时保留草稿和当前线上版本', async () => {
   expect(versions.add).toHaveBeenCalledTimes(1);
 });
 
+test.each([
+  ['下线后重新上线', target, null],
+  ['其他版本在线', target, base],
+  ['原地重制', onlineTarget, onlineTarget],
+  ['原基准仍在线', target, { ...original, stable_publish: true }],
+])('%s时重新下载原基准，不复用旧产物，失败不清理', async (_, record, online) => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [record] })
+    .mockResolvedValueOnce({ data: [{ wgt_release: { version_id: online?._id || null, revision: 1 } }] });
+  if (online) versions.get.mockResolvedValueOnce({ data: [online] });
+  versions.get.mockResolvedValue({ data: [original] });
+  const downloads = [];
+  uniCloudTest.mockRequest((url) => {
+    downloads.push(url);
+    throw new Error('模拟下载失败');
+  });
+  const params = record.stable_publish ? { ...rebuild, rebuildOnly: true } : rebuild;
+  const result = await call('publishWgtVersion', params, 'UPDATE_OPENDB_APP_VERSIONS');
+  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('模拟下载失败') });
+  expect(downloads).toEqual([original.url]);
+  expect(versions.update).not.toHaveBeenCalled();
+  expect(versions.add).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['基准被删除', null],
+  ['同版本同摘要的其他基准', { ...original, _id: 'other' }, {}, '必须使用原基准版本'],
+  ['基准全量被替换', { ...original, sha256: 'd'.repeat(64) }],
+  ['基准跨应用', { ...original, appid: 'other' }],
+  ['基准跨平台', { ...original, platform: ['iOS'] }],
+  ['基准多平台', { ...original, platform: ['Android', 'iOS'] }],
+  ['基准非蒸汽', { ...original, is_vapor: false }],
+  ['基准版本号变化', { ...original, version: '2.1.6' }],
+  ['基准版本不低于目标', { ...original, version: target.version }, { base_version: target.version }],
+  ['目标摘要不符', original, { target_sha256: original.sha256 }, '原差量与目标全量包不匹配'],
+])('拒绝重制：%s', async (_, source, overrides, message = '原基准版本不可用') => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  const wgt_diff = { ...target.wgt_diff, ...overrides };
+  versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [{ ...target, wgt_diff }] })
+    .mockResolvedValueOnce({ data: [{ wgt_release: { version_id: null, revision: 2 } }] })
+    .mockResolvedValue({ data: source ? [source] : [] });
+  const params = { ...rebuild, baseVersionId: source?._id || original._id };
+  const result = await call('publishWgtVersion', params, 'UPDATE_OPENDB_APP_VERSIONS');
+  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining(message) });
+  expect(versions.update).not.toHaveBeenCalled();
+  expect(versions.add).not.toHaveBeenCalled();
+});
+
+test('按原基准重制也不能替换更高的线上版本', async () => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [target] })
+    .mockResolvedValueOnce({ data: [{ wgt_release: { version_id: base._id, revision: 3 } }] })
+    .mockResolvedValueOnce({ data: [{ ...base, version: '2.1.9' }] }).mockResolvedValue({ data: [original] });
+  const result = await call('publishWgtVersion', rebuild, 'UPDATE_OPENDB_APP_VERSIONS');
+  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('大于当前上线版本') });
+  expect(versions.update).not.toHaveBeenCalled();
+  expect(versions.add).not.toHaveBeenCalled();
+});
+
+test('原地重制拒绝已下线、非 head 或无差量的目标', async () => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  for (const record of [target, onlineTarget, { ...onlineTarget, wgt_diff: null }]) {
+    versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [record] })
+      .mockResolvedValue({ data: [] });
+    if (record === onlineTarget) versions.get.mockResolvedValueOnce({ data: [{ wgt_release: { version_id: null, revision: 2 } }] });
+    const result = await call('publishWgtVersion', { ...rebuild, rebuildOnly: true }, 'UPDATE_OPENDB_APP_VERSIONS');
+    expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('当前上线') });
+  }
+  expect(versions.update).not.toHaveBeenCalled();
+  expect(versions.add).not.toHaveBeenCalled();
+});
+
+test('重制必须显式指定非自身的基准并开启制包，rebuildOnly 只接受布尔值', async () => {
+  for (const options of [{ baseVersionId: undefined }, { baseVersionId: target._id }, { generateDiff: false }, { rebuildOnly: 'true' }]) {
+    const result = await call('publishWgtVersion', { ...rebuild, rebuildOnly: true, ...options }, 'UPDATE_OPENDB_APP_VERSIONS');
+    expect(result.success).toBe(false);
+  }
+  expect(uniCloudTest.db.collection(versionTable).get).not.toHaveBeenCalled();
+});
+
 test('制包下载的基准全量摘要不符时保留旧版且不登记上传', async () => {
-  const origin = 'https://' + (process.env.UNICLOUD_TEST_SPACE_ID || 'test-space') + '.cdn.bspapp.com';
   const baseURL = origin + '/base.wgt';
   const targetURL = origin + '/target.wgt';
   const versions = uniCloudTest.db.collection(versionTable);
@@ -88,6 +180,15 @@ test('同 requestId 读取既有成功回执，无需重新读取版本或制包
   expect(await call('publishWgtVersion', params, 'UPDATE_OPENDB_APP_VERSIONS')).toEqual(saved);
   expect(versions.get).toHaveBeenCalledTimes(2);
   expect(versions.add).not.toHaveBeenCalled();
+});
+
+test('旧差量发布回执兼容普通重试，不可用于原地重制', async () => {
+  const saved = { success: true, id: target._id, wgt_diff: target.wgt_diff };
+  const versions = uniCloudTest.db.collection(versionTable);
+  versions.get.mockResolvedValue({ data: [{ wgt_release: { intent: '[true,"original"]', result: saved } }] });
+  expect(await call('publishWgtVersion', { ...rebuild, rebuildOnly: false }, 'UPDATE_OPENDB_APP_VERSIONS')).toEqual(saved);
+  expect(await call('publishWgtVersion', { ...rebuild, rebuildOnly: true }, 'UPDATE_OPENDB_APP_VERSIONS'))
+    .toMatchObject({ success: false, errMsg: expect.stringContaining('其他发布意图') });
 });
 
 for (const [label, target] of [

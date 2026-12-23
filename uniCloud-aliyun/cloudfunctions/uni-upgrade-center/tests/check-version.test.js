@@ -60,36 +60,43 @@ function wgtPackage(extra) {
 
 test('蒸汽客户端匹配基准时用顶层字段下发差量包', async () => {
   const full = wgtPackage({
-    appid: '__TEST_UPGRADE_CENTER__', platform: ['Android'], is_vapor: true, version: '2.1.7',
+    appid: '__TEST_UPGRADE_CENTER__', platform: ['Android'], is_vapor: true, version: '2.1.8', min_uni_version: '2.1.6',
     url: 'https://storage.example.test/full.wgt', sha256: 'a'.repeat(64),
     file_id: 'qiniu://test/full.wgt', file_domain: 'storage.example.test',
     wgt_diff: {
-      protocol: 1, base_version: '2.1.6', base_version_id: 'private-base-id',
+      protocol: 1, base_version: '2.1.7', base_version_id: 'private-base-id',
       base_sha256: 'b'.repeat(64), target_sha256: 'a'.repeat(64),
       url: 'https://storage.example.test/diff.wgt', sha256: 'c'.repeat(64), size: 1024,
       file_id: 'https://storage.example.test/diff.wgt', file_domain: '',
     },
   });
-  const event = { appid: full.appid, appVersion: '2.1.6', wgtVersion: '2.1.6', is_uniapp_x: true, is_vapor: true };
+  const event = { appid: full.appid, appVersion: '2.1.6', wgtVersion: '2.1.7', is_uniapp_x: true, is_vapor: true };
   const records = [wgtPackage({ version: '2.2.0' }), full];
   const matched = await callCheckVersion(event, { OS: 'android' }, records);
   assert.equal(matched.code, 101);
-  assert.equal(matched.version, '2.1.7');
+  assert.equal(matched.version, '2.1.8');
   assert.equal(matched.url, full.wgt_diff.url);
   assert.equal(matched.sha256, full.wgt_diff.sha256);
   assert.equal(matched.file_id, full.wgt_diff.file_id);
   assert.equal(matched.file_domain, '');
   assert.deepEqual(matched.wgt_diff, {
-    protocol: 1, base_version: '2.1.6', url: full.wgt_diff.url, sha256: full.wgt_diff.sha256, size: 1024,
+    protocol: 1, base_version: '2.1.7', url: full.wgt_diff.url, sha256: full.wgt_diff.sha256, size: 1024,
   });
   const matchedDigest = await callCheckVersion({ ...event, wgt_base_sha256: 'B'.repeat(64) }, {}, records);
   assert.deepEqual(matchedDigest.wgt_diff, matched.wgt_diff);
-  for (const [OS, packages] of [['android', records], ['harmonyos', [{ ...full, platform: ['Harmony'] }]]]) {
-    const hit = await callCheckVersion(event, { OS }, packages);
+  for (const [OS, platform] of [['android', 'Android'], ['ios', 'iOS'], ['harmonyos', 'Harmony']]) {
+    const packages = [{ ...full, platform: [platform] }]; // 仅 2.1.8 在线
+    const query = {};
+    const hit = await callCheckVersion(event, { OS, osName: OS }, packages, query);
+    assert.equal(query.where.platform, platform);
+    assert.equal(hit.code, 101);
     assert.equal(hit.url, full.wgt_diff.url);
+    assert.equal(hit.sha256, full.wgt_diff.sha256);
     assert.deepEqual(hit.wgt_diff, matched.wgt_diff);
-    for (const overrides of [{ wgtVersion: '2.1.5' }, { wgt_base_sha256: 'd'.repeat(64) }]) {
+    for (const overrides of [{ wgtVersion: '2.1.6' }, { wgt_base_sha256: 'd'.repeat(64) }]) {
       const result = await callCheckVersion({ ...event, ...overrides }, { OS }, packages);
+      assert.equal(result.code, 101);
+      assert.equal(result.version, '2.1.8');
       assert.equal(result.url, full.url);
       assert.equal(result.sha256, full.sha256);
       assert.equal(result.file_id, full.file_id);
@@ -99,8 +106,10 @@ test('蒸汽客户端匹配基准时用顶层字段下发差量包', async () =>
   }
   const invalid = await callCheckVersion(event, {}, [{ ...full, sha256: 'e'.repeat(64) }]);
   assert.equal(invalid.wgt_diff, undefined);
-  const latest = await callCheckVersion({ ...event, wgtVersion: '2.1.7' }, {}, records);
+  const latest = await callCheckVersion({ ...event, wgtVersion: '2.1.8' }, {}, records);
   assert.equal(latest.code, 0);
+  const tooOld = await callCheckVersion({ ...event, appVersion: '2.1.5' }, {}, records);
+  assert.equal(tooOld.code, 0);
   for (const [method, payload] of [['GET', { queryStringParameters: { ...event } }],
     ['POST', { body: JSON.stringify(event) }]]) {
     const result = await callCheckVersion({ headers: { 'user-agent': 'Android' }, httpMethod: method, ...payload }, {}, records);

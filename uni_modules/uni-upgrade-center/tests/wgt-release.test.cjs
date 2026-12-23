@@ -28,6 +28,47 @@ test('鸿蒙蒸汽 WGT 可选且按 Harmony 查询差量基准', async (t) => {
 	assert.equal(page.diffBase.value._id, 'harmony-base');
 });
 
+test('编辑已有差量沿用原基准，普通保存不制包，重新生成区分在线与重新上线', async () => {
+	for (const online of [true, false]) {
+		const url = 'https://storage.example.test/target.wgt';
+		const harness = createHarness({ record: {
+			appid: 'demo-app', type: 'wgt', platform: ['Harmony'], is_vapor: true, version: '2.1.8',
+			stable_publish: online, wgt_published_at: 1, url, file_id: url, sha256: 'a'.repeat(64),
+			wgt_diff: { base_version_id: 'original', base_version: '2.1.7' }
+		} });
+		try {
+			const page = harness.page('detail');
+			await harness.load({ id: 'target' });
+			assert.equal(page.diffBase.value, null);
+			page.enterEdit();
+			page.formData.value.stable_publish = true;
+			await harness.settle();
+			assert.equal(harness.requests.length, 0);
+			assert.equal(page.diffBase.value.version, '2.1.7');
+			assert.equal(page.generateDiff.value, false);
+			for (const regenerate of [false, true]) {
+				page.generateDiff.value = regenerate;
+				const submission = page.submitForm({ ...page.formData.value });
+				await harness.settle();
+				assert.ok(!('wgt_diff' in harness.updates.at(-1)));
+				const request = harness.requests.shift();
+				if (online && !regenerate) {
+					assert.equal(request, undefined);
+				} else {
+					assert.equal(request.action, 'publishWgtVersion');
+					assert.equal(request.params.generateDiff, regenerate);
+					assert.equal(request.params.baseVersionId, regenerate ? 'original' : undefined);
+					assert.equal(request.params.rebuildOnly, online ? true : undefined);
+					request.resolve({ success: true });
+				}
+				await submission;
+			}
+		} finally {
+			harness.dispose();
+		}
+	}
+});
+
 test('差量制作失败后保留全量草稿且不从页面下线旧版', async () => {
 	const harness = createHarness();
 	try {

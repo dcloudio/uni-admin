@@ -42,23 +42,35 @@ async function fixture(run) {
   }
 }
 
-test.skipIf(!token)('首发与换版在事务中切换，且下线后仍可按同一 requestId 取回结果', async () => {
+test.skipIf(!token)('首发与换版在事务中切换，下线后可取回回执，重新上线保留原差量', async () => {
   await fixture(async ({ appid, ids, params }) => {
     expect(await call('getWgtDiffBase', { appid, platform })).toEqual({ success: true, base: null });
     expect(await call('publishWgtVersion', params(0))).toEqual({ success: true, id: ids[0] });
     const result = await call('publishWgtVersion', params(1));
     expect(result).toEqual({ success: true, id: ids[1] });
+    const url = 'https://example.test/' + ids[1] + '-diff.wgt';
+    const diff = {
+      protocol: 1, base_version_id: ids[0], base_version: '2.1.6', base_sha256: 'a'.repeat(64), target_sha256: 'a'.repeat(64),
+      file_id: url, url, file_domain: '', sha256: 'b'.repeat(64), size: 100,
+    };
     await uniCloudTest.seed(async (db) => {
       const { data: [previous] } = await db.collection(versions).doc(ids[0]).get();
       const { data: [current] } = await db.collection(versions).doc(ids[1]).get();
       expect(previous).toMatchObject({ stable_publish: false, wgt_published_at: expect.any(Number) });
       expect(current).toMatchObject({ stable_publish: true, wgt_published_at: expect.any(Number), url: 'https://example.test/' + ids[1] + '.wgt' });
+      await db.collection(versions).doc(ids[1]).update({ wgt_diff: diff });
     });
     expect(await call('unpublishWgtVersion', { id: ids[1] })).toEqual({ success: true });
     expect(await call('publishWgtVersion', params(1))).toEqual(result);
     expect(await call('getWgtDiffBase', { appid, platform })).toEqual({ success: true, base: null });
     expect(await call('publishWgtVersion', params(1, { requestId: 'republish' }))).toEqual(result);
     expect(await call('getWgtDiffBase', { appid, platform })).toEqual({ success: true, base: { _id: ids[1], version: '2.1.7' } });
+    await uniCloudTest.seed(async (db) => {
+      const { data: [current] } = await db.collection(versions).doc(ids[1]).get();
+      expect(current).toMatchObject({ stable_publish: true, url: 'https://example.test/' + ids[1] + '.wgt', wgt_diff: diff });
+      const { data } = await db.collection(versions).where({ 'wgt_release.files.file_id': url }).get();
+      expect(data).toEqual([]);
+    });
   });
 });
 
