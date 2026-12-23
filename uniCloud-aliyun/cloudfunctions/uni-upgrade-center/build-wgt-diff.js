@@ -19,7 +19,7 @@ function validateParams({ appid, platform }) {
   if (typeof appid !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(appid)) {
     throw new Error('appid 只能包含字母、数字、下划线和连字符，长度为 1-128');
   }
-  if (platform !== 'Android' && platform !== 'iOS') throw new Error('platform 必须为 Android 或 iOS');
+  if (!['Android', 'iOS', 'Harmony'].includes(platform)) throw new Error('platform 必须为 Android、iOS 或 Harmony');
 }
 
 function httpURL(value) {
@@ -208,7 +208,7 @@ function validateManifest(manifest, options, label) {
     || (manifest.id === undefined && manifest.appid === undefined)) throw new Error(label + '的 appid 不符');
   if (!manifest['uni-app-x'] || manifest['uni-app-x'].vapor !== true) throw new Error(label + '不是 uni-app x vapor 包');
   const platforms = ['app-android', 'app-ios', 'app-harmony'].filter((key) => Object.prototype.hasOwnProperty.call(manifest, key));
-  const platform = { 'app-android': 'Android', 'app-ios': 'iOS' }[platforms[0]];
+  const platform = { 'app-android': 'Android', 'app-ios': 'iOS', 'app-harmony': 'Harmony' }[platforms[0]];
   if (platforms.length !== 1 || !platform || (options.platform !== undefined && platform !== options.platform)) {
     throw new Error(label + '的平台 metadata 不符或无法确定唯一平台');
   }

@@ -34,7 +34,7 @@ function makeManifest({ name = '1.0.0', code = 100, platform = 'Android' } = {})
     id: 'demo-app',
     version: { name, code },
     'uni-app-x': { vapor: true },
-    [platform === 'Android' ? 'app-android' : 'app-ios']: {},
+    [`app-${platform.toLowerCase()}`]: {},
   };
 }
 

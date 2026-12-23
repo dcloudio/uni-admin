@@ -9,9 +9,10 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-async function callCheckVersion(event, context, records) {
+async function callCheckVersion(event, context, records, query = {}) {
   const collection = {
-    where() {
+    where(condition) {
+      query.where = condition;
       return this;
     },
     orderBy() {
@@ -83,13 +84,18 @@ test('蒸汽客户端匹配基准时用顶层字段下发差量包', async () =>
   });
   const matchedDigest = await callCheckVersion({ ...event, wgt_base_sha256: 'B'.repeat(64) }, {}, records);
   assert.deepEqual(matchedDigest.wgt_diff, matched.wgt_diff);
-  for (const overrides of [{ wgtVersion: '2.1.5' }, { wgt_base_sha256: 'd'.repeat(64) }]) {
-    const result = await callCheckVersion({ ...event, ...overrides }, {}, records);
-    assert.equal(result.url, full.url);
-    assert.equal(result.sha256, full.sha256);
-    assert.equal(result.file_id, full.file_id);
-    assert.equal(result.file_domain, full.file_domain);
-    assert.equal(result.wgt_diff, undefined);
+  for (const [OS, packages] of [['android', records], ['harmonyos', [{ ...full, platform: ['Harmony'] }]]]) {
+    const hit = await callCheckVersion(event, { OS }, packages);
+    assert.equal(hit.url, full.wgt_diff.url);
+    assert.deepEqual(hit.wgt_diff, matched.wgt_diff);
+    for (const overrides of [{ wgtVersion: '2.1.5' }, { wgt_base_sha256: 'd'.repeat(64) }]) {
+      const result = await callCheckVersion({ ...event, ...overrides }, { OS }, packages);
+      assert.equal(result.url, full.url);
+      assert.equal(result.sha256, full.sha256);
+      assert.equal(result.file_id, full.file_id);
+      assert.equal(result.file_domain, full.file_domain);
+      assert.equal(result.wgt_diff, undefined);
+    }
   }
   const invalid = await callCheckVersion(event, {}, [{ ...full, sha256: 'e'.repeat(64) }]);
   assert.equal(invalid.wgt_diff, undefined);
@@ -109,6 +115,29 @@ test('蒸汽客户端匹配基准时用顶层字段下发差量包', async () =>
   assert.equal(ordinaryClient.code, 101);
   assert.equal(ordinaryClient.url, ordinaryWgt.url);
   assert.equal(ordinaryClient.wgt_diff, undefined);
+});
+
+test('仅提供 osName 时按 Harmony 平台查版，OS 仍保持原有匹配', async () => {
+  const records = [wgtPackage({
+    platform: ['Harmony'],
+    is_vapor: true,
+    url: 'https://storage.example.test/harmony.wgt',
+  })];
+  const harmonyQuery = {};
+  const harmonyResult = await callCheckVersion({
+    appid: 'demo-app', appVersion: '1.0.0', wgtVersion: '1.0.0', is_uniapp_x: true, is_vapor: true,
+  }, { osName: 'harmonyos' }, records, harmonyQuery);
+
+  assert.equal(harmonyQuery.where.platform, 'Harmony');
+  assert.equal(harmonyResult.code, 101);
+
+  const androidQuery = {};
+  const androidResult = await callCheckVersion({
+    appid: 'demo-app', appVersion: '1.0.0', wgtVersion: '1.0.0',
+  }, { OS: 'android' }, [wgtPackage({ platform: ['Android'] })], androidQuery);
+
+  assert.equal(androidQuery.where.platform, 'Android');
+  assert.equal(androidResult.code, 101);
 });
 
 test('uni-app x verify_sha256 为空或格式错误时拦截整包更新', async () => {

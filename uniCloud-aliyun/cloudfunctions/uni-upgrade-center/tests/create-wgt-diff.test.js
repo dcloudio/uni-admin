@@ -15,10 +15,14 @@ const { makeManifest, makeTempDir, makeWgt, readWgt, requiresZstd, zstd } = requ
 
 const options = { platform: 'Android', zstd };
 
-test('差量包只包含新增和修改文件，应用后还原目标文件', requiresZstd, async (t) => {
+for (const platform of ['Android', 'Harmony']) {
+  test(`${platform} 差量包只包含新增和修改文件，应用后还原目标文件`, requiresZstd, (t) => verifyRestore(t, platform));
+}
+
+async function verifyRestore(t, platform) {
   const dir = await makeTempDir(t);
-  const baseManifest = makeManifest({ name: '1.9.0', code: 109 });
-  const targetManifest = makeManifest({ name: '1.10.0', code: '110' });
+  const baseManifest = makeManifest({ name: '1.9.0', code: 109, platform });
+  const targetManifest = makeManifest({ name: '1.10.0', code: '110', platform });
   const baseFiles = [
     ['www/keep.txt', 'unchanged'],
     ['www/assets/logo.bin', Buffer.from([0x00, 0xaa])],
@@ -34,7 +38,7 @@ test('差量包只包含新增和修改文件，应用后还原目标文件', re
     makeWgt(path.join(dir, 'target.wgt'), targetManifest, targetFiles, { compress: true }),
   ]);
   const output = path.join(dir, 'diff.wgt');
-  const result = await createWgtDiff(base, target, output, { ...options, baseVersion: '1.9.0' });
+  const result = await createWgtDiff(base, target, output, { zstd, platform, baseVersion: '1.9.0' });
   const artifact = await fs.readFile(output);
 
   assert.deepEqual(result, {
@@ -59,7 +63,7 @@ test('差量包只包含新增和修改文件，应用后还原目标文件', re
   for (const [name, content] of files) merged.set(name, content);
   merged.delete('www/manifest.json');
   assert.deepEqual(merged, new Map(targetFiles.map(([name, content]) => [name, Buffer.from(content)])));
-});
+}
 
 test('iOS 同版本且文件相同，差量包仍包含更新 manifest', requiresZstd, async (t) => {
   const dir = await makeTempDir(t);
@@ -81,6 +85,7 @@ for (const [label, manifest, error] of [
   ['版本码降级', makeManifest({ name: '1.0.1', code: '99' }), /不允许低于基准版本/],
   ['非蒸汽模式', { ...makeManifest(), 'uni-app-x': { vapor: false } }, /不是 uni-app x vapor 包/],
   ['平台不匹配', makeManifest({ platform: 'iOS' }), /平台 metadata 不符/],
+  ['Android 基准与 Harmony 目标混用', makeManifest({ platform: 'Harmony' }), /target的平台 metadata 不符/],
   ['多个平台', { ...makeManifest(), 'app-ios': {} }, /无法确定唯一平台/],
   ['目标包与基准包 AppID 不匹配', { ...makeManifest(), id: 'other-app' }, /target的 appid 不符/],
   ['目标已经是差量包', { ...makeManifest(), 'app-wgtu': {} }, /必须提供全量 WGT/],

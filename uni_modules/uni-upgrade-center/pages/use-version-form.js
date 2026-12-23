@@ -47,7 +47,7 @@ export function useWgtRelease(formData, canPublish) {
 	const baseStatus = ref('')
 	const platform = computed(() => [].concat(formData.value.platform || [])[0])
 	const eligible = computed(() => canPublish() && isVaporWgt(formData.value) &&
-		[platform_Android, platform_iOS].includes(platform.value) &&
+		[platform_Android, platform_iOS, platform_Harmony].includes(platform.value) &&
 		!!formData.value.file_id && isValidPackageSha256(formData.value.sha256))
 	let sequence = 0
 	let lastIntent = '', requestId = ''
@@ -120,7 +120,7 @@ export function useVersionForm(formRef) {
 		}
 		return '未开启更新提醒时，强制更新使下载前的升级弹窗不可关闭'
 	})
-	const vaporContent = '蒸汽模式：标记该wgt资源包为蒸汽模式应用。平台仅支持单选，且暂不支持鸿蒙'
+	const vaporContent = '蒸汽模式：资源包仅适用于单个平台，请选择与 WGT 包一致的平台。'
 	const verifySha256Content = '开启后仅 uni-app x 客户端会在安装前校验安装包 SHA256；uni1 客户端不支持运行时校验，将忽略此开关'
 	const stablePublishContent = '将线上发行包变更为下线'
 	const stablePublishContent2 = '使用本包替换当前线上发行版'
@@ -227,15 +227,8 @@ export function useVersionForm(formRef) {
 		return isWGT.value ? wgtExt : apkExt
 	})
 	const platformLocaldata = computed(() => {
-		let localdata = !isWGT.value ? formOptions.platform_localdata : enableiOSWgt ? formOptions
-			.platform_localdata : [formOptions.platform_localdata[0], formOptions.platform_localdata[2]]
-		// 蒸汽模式应用暂不支持鸿蒙
-		if (isWGT.value && formData.value.is_vapor) {
-			localdata = localdata.map(item => item.value === platform_Harmony ? { ...item,
-				disabled: true
-			} : item)
-		}
-		return localdata
+		return !isWGT.value || enableiOSWgt ? formOptions.platform_localdata :
+			formOptions.platform_localdata.filter(item => item.value !== platform_iOS)
 	})
 	const uni_platform = computed(() => {
 		if (isiOS.value) return platform_iOS.toLocaleLowerCase()

@@ -70,8 +70,9 @@ module.exports = async (event, context) => {
     } else {
       platform = platform_Harmony;
     }
-  } else if (context.OS) {
-    platform = context.OS === 'android' ? platform_Android : context.OS === 'ios' ? platform_iOS : context.OS === 'harmonyos' ? platform_Harmony : platform_Android;
+  } else if (context.OS || context.osName) {
+    const os = String(context.OS || context.osName).toLowerCase();
+    platform = os === 'android' ? platform_Android : os === 'ios' ? platform_iOS : os === 'harmonyos' ? platform_Harmony : platform_Android;
   }
 
   if (appid && appVersion && wgtVersion && platform) {
@@ -195,7 +196,7 @@ module.exports = async (event, context) => {
 };
 
 function selectWgtDiff(diff, fullPackage, client) {
-  if (client.is_vapor !== true || ![platform_Android, platform_iOS].includes(client.platform)
+  if (client.is_vapor !== true || ![platform_Android, platform_iOS, platform_Harmony].includes(client.platform)
     || !diff || diff.protocol !== 1
     || diff.base_version !== client.wgtVersion || !Array.isArray(fullPackage.platform)
     || fullPackage.platform.length !== 1 || fullPackage.platform[0] !== client.platform) return null;

@@ -48,7 +48,7 @@
 
 | 调用方式 | 查版平台来源 | 缺省或无法识别 |
 | --- | --- | --- |
-| 直接调用 | `context.OS`。`android` → `Android`，`ios` → `iOS`，`harmonyos` → `Harmony`。 | `Android` |
+| 直接调用 | 优先取 `context.OS`，为空时取 `context.osName`，忽略大小写。`android` → `Android`，`ios` → `iOS`，`harmonyos` → `Harmony`。 | `Android` |
 | URL 化 | 请求头 `User-Agent`，头名忽略大小写。值含 `iPhone` 或 `iPad` → `iOS`，否则含 `Android` 或 `android` → `Android`。 | `Harmony` |
 
 查版忽略请求参数 `platform`。URL 化入口保留原始请求头供查版识别平台。POST 的 JSON 解析失败时，入口返回 `{ code: 500, msg: '请求错误' }`。请传 JSON 对象，`null` 会导致入口取参数时抛错。

@@ -386,7 +386,7 @@
 	function onVaporChange(e) {
 		resetSha256Request()
 		binddata('is_vapor', e.detail.value);
-		// 平台在单选/多选间切换，数据形态变化需清除已选；勾选时 Harmony 会置为 disabled（见 platformLocaldata）
+		// 平台在单选/多选间切换，数据形态变化需清除已选
 		binddata('platform', []);
 		// 先上传后勾选的场景，自动补算 SHA256
 		tryCalcPackageSha256()

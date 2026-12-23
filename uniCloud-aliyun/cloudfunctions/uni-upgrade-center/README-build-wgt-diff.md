@@ -2,7 +2,7 @@
 
 ## 管理端发布
 
-1. 在 uni-admin 的升级中心新增 WGT 版本。勾选「蒸汽模式」，单选 Android 或 iOS。上传该平台的全量 `.wgt` 或 `.zst`，等待 SHA256 计算完成，并填写最低基座版本。
+1. 在 uni-admin 的升级中心新增 WGT 版本。勾选「蒸汽模式」，单选 Android、iOS 或鸿蒙 Next。上传该平台的全量 `.wgt` 或 `.zst`，等待 SHA256 计算完成，并填写最低基座版本。
 2. 开启「上线发行」后，页面会查询同 AppID、同平台的当前上线基准。确认基准后可开启「生成差量 WGT」。开关默认关闭，无基准时可直接发布全量。目标版本必须高于当前上线版本。
 3. 提交后，新增页先保存线下草稿。选择差量发布时，服务端先准备差量产物，再通过同一个事务上线新版、下线旧版并关联差量。新版始终保留全量包。带差量的版本可在详情页查看基准版本、大小、SHA256 和下载入口。
 
@@ -16,7 +16,7 @@
 
 | 检查项 | 差量命中条件 |
 | --- | --- |
-| 客户端和平台 | `is_vapor === true`，请求平台为 Android 或 iOS。记录的 `platform` 必须是只含该平台的数组。 |
+| 客户端和平台 | `is_vapor === true`，请求平台为 Android、iOS 或 Harmony。记录的 `platform` 必须是只含该平台的数组。 |
 | 协议和基准 | `wgt_diff.protocol === 1`，`wgt_diff.base_version` 与请求的 `wgtVersion` 严格相等。 |
 | 摘要和大小 | 差量的 `sha256`、`base_sha256`、`target_sha256` 和全量记录的 `sha256` 都是 64 位十六进制字符串。`target_sha256` 与全量记录的 `sha256` 一致，忽略大小写。`size` 是安全的正整数，单位为字节。 |
 | 可选基准摘要 | `wgt_base_sha256` 是当前资源版本对应的基准全量 WGT 的 SHA256。省略时跳过此项，其余条件照常判断。传入时须为字符串，并与 `base_sha256` 一致，忽略大小写。 |
@@ -50,7 +50,7 @@ async function buildDiff(appid, platform, fileID, { domain, baseVersionId } = {}
 | `params` | 用法 |
 | --- | --- |
 | `appid` | 升级中心登记的 AppID，用于查基准和组织产物路径。两份包的包内 AppID 必须一致，可与登记 AppID 不同。 |
-| `platform` | `Android` 或 `iOS`，须和两份包的单平台元数据一致。 |
+| `platform` | `Android`、`iOS` 或 `Harmony`，须和两份包的单平台元数据一致。鸿蒙包使用 `app-harmony`。 |
 | `fileID` | 目标全量包的文件 ID，或不含用户凭据的 HTTP(S) 下载地址。 |
 | `domain` | 目标包为 `qiniu://` 文件 ID 时，传入扩展存储绑定域名。 |
 | `baseVersionId` | 可选，指定基准记录 ID。省略时按 `create_date` 降序查找，时间相同按 `_id` 降序。显式指定和自动查找都要求同 AppID、同单平台、`type: 'wgt'`、`stable_publish: true` 和 `is_vapor: true`。 |

@@ -2,6 +2,32 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createHarness } = require('./helpers/load-production.cjs');
 
+test('鸿蒙蒸汽 WGT 可选且按 Harmony 查询差量基准', async (t) => {
+	const harness = createHarness();
+	t.after(() => harness.dispose());
+	const page = harness.page('add');
+	const url = 'https://storage.example.test/harmony.zst';
+	Object.assign(page.formData.value, {
+		appid: 'demo-app', type: 'wgt', is_vapor: false, platform: ['Android'],
+		stable_publish: true, version: '2.1.7'
+	});
+	page.onVaporChange({ detail: { value: true } });
+	await harness.settle();
+	assert.equal(page.formData.value.platform.length, 0);
+	assert.equal(page.sha256Loading.value, false);
+	const harmony = page.platformLocaldata.value.find(item => item.value === 'Harmony');
+	assert.ok(harmony && !harmony.disabled && !harmony.disable);
+	page.formData.value.platform = harmony.value;
+	Object.assign(page.formData.value, { url, file_id: url, sha256: 'a'.repeat(64) });
+	await harness.settle();
+	const request = harness.requests.find(item => item.action === 'getWgtDiffBase');
+	assert.equal(request.params.platform, 'Harmony');
+	request.resolve({ success: true, base: { _id: 'harmony-base', version: '2.1.6' } });
+	await harness.settle();
+	assert.equal(page.diffEligible.value, true);
+	assert.equal(page.diffBase.value._id, 'harmony-base');
+});
+
 test('差量制作失败后保留全量草稿且不从页面下线旧版', async () => {
 	const harness = createHarness();
 	try {

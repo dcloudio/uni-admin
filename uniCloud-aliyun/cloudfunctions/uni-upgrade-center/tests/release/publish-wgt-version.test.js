@@ -29,6 +29,21 @@ test('基准查询兼容历史标记且不创建发布状态', async () => {
   expect(versions.add).not.toHaveBeenCalled();
 });
 
+test('Harmony 只接受同平台单选蒸汽基准', async () => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  const params = { appid: base.appid, platform: 'Harmony' };
+  for (const platform of [['Harmony'], ['Android'], ['Harmony', 'iOS']]) {
+    versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [{ ...base, platform }] });
+    const result = await call('getWgtDiffBase', params, 'READ_OPENDB_APP_VERSIONS');
+    if (platform.length === 1 && platform[0] === 'Harmony') {
+      expect(result).toEqual({ success: true, base: { _id: base._id, version: base.version } });
+    } else {
+      expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('历史上线记录有冲突') });
+    }
+  }
+  expect(versions.add).not.toHaveBeenCalled();
+});
+
 test('基准变化时保留草稿和当前线上版本', async () => {
   const versions = uniCloudTest.db.collection(versionTable);
   versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [draft] })
@@ -75,14 +90,21 @@ test('同 requestId 读取既有成功回执，无需重新读取版本或制包
   expect(versions.add).not.toHaveBeenCalled();
 });
 
-test('旧版本重新上线使用版本表保存发布状态', async () => {
+for (const [label, target] of [
+  ['旧版本重新上线', { ...draft, wgt_published_at: 1 }],
+  ['Harmony 蒸汽草稿全量首发', { ...draft, platform: ['Harmony'] }],
+]) {
+  test(`${label}使用版本表保存发布状态`, () => checkReleaseHead(target));
+}
+
+async function checkReleaseHead(target) {
   const versions = uniCloudTest.db.collection(versionTable);
   versions.get.mockResolvedValueOnce({ data: [] })
-    .mockResolvedValueOnce({ data: [{ ...draft, wgt_published_at: 1 }] }).mockResolvedValue({ data: [] });
+    .mockResolvedValueOnce({ data: [target] }).mockResolvedValue({ data: [] });
   versions.add.mockRejectedValueOnce(new Error('保存发布状态失败'));
 
   const result = await call('publishWgtVersion', {
-    id: draft._id, generateDiff: false, requestId: 'republish-legacy',
+    id: target._id, generateDiff: false, requestId: 'full-release',
   }, 'UPDATE_OPENDB_APP_VERSIONS');
 
   expect(result).toEqual({ success: false, errMsg: '保存发布状态失败' });
@@ -90,7 +112,7 @@ test('旧版本重新上线使用版本表保存发布状态', async () => {
     data: { _id: expect.stringMatching(/^wgt-release-head-/), wgt_release: { revision: 0, version_id: null } },
   }));
   expect(versions.update).not.toHaveBeenCalled();
-});
+}
 
 test('清理失败保留文件，重试时保留其他版本仍引用的文件', async () => {
   const file = { file_id: 'qiniu://public/release-test.wgt', file_domain: 'storage.example.test' };
