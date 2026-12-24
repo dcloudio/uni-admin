@@ -130,6 +130,7 @@ export function confirmDeleteVersionRecords(records, deleteRecords, popover) {
 	const files = []
 	const managed = records.filter(isVaporWgt)
 	records.filter(record => !isVaporWgt(record)).forEach(record => {
+    if (record == null) return
 		files.push({ file_id: record.file_id, file_domain: record.file_domain })
 		;(record.obsolete_file_ids || []).forEach(item => {
 			files.push(item)
