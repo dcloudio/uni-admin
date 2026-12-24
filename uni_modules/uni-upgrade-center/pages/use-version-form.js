@@ -18,6 +18,7 @@ import {
 	isSamePackageSha256Source,
 	isValidPackageSha256
 } from './package-sha256.js';
+import { callWgtRelease, isVaporWgt } from './utils.js';
 
 export const platform_iOS = 'iOS';
 export const platform_Android = 'Android';
@@ -38,7 +39,69 @@ function getValidator(fields) {
 }
 
 export const fields =
-	'appid,name,title,contents,is_update_prompt,update_prompt,update_prompt_content,platform,type,version,min_uni_version,min_required_version,url,stable_publish,is_silently,is_mandatory,is_vapor,isVapor,sha256,verify_sha256,file_id,file_domain,obsolete_file_ids,create_date,store_list'
+	'appid,name,title,contents,is_update_prompt,update_prompt,update_prompt_content,platform,type,version,min_uni_version,min_required_version,url,stable_publish,is_silently,is_mandatory,is_vapor,isVapor,sha256,verify_sha256,file_id,file_domain,obsolete_file_ids,create_date,store_list,wgt_diff,wgt_published_at'
+
+export function useWgtRelease(formData, canPublish) {
+	const base = ref(null)
+	const generateDiff = ref(false)
+	const baseStatus = ref('')
+	const platform = computed(() => [].concat(formData.value.platform || [])[0])
+	const eligible = computed(() => canPublish() && isVaporWgt(formData.value) &&
+		[platform_Android, platform_iOS, platform_Harmony].includes(platform.value) &&
+		!!formData.value.file_id && isValidPackageSha256(formData.value.sha256))
+	let sequence = 0
+	let lastIntent = '', requestId = ''
+
+	async function loadDiffBase(reset = true) {
+		const current = ++sequence
+		base.value = null
+		baseStatus.value = ''
+		if (reset) generateDiff.value = false
+		if (!eligible.value) return
+		// 已有差量绑定原基准，当前上线版本可能已经是目标本身。
+		const diff = formData.value.wgt_diff
+		if (diff) {
+			base.value = { _id: diff.base_version_id, version: diff.base_version }
+			baseStatus.value = 'ready'
+			return
+		}
+		baseStatus.value = 'loading'
+		try {
+			const result = await callWgtRelease('getWgtDiffBase', { appid: formData.value.appid, platform: platform.value })
+			if (current !== sequence) return
+			base.value = result.base
+			baseStatus.value = result.base ? 'ready' : 'empty'
+		} catch (error) {
+			if (current !== sequence) return
+			baseStatus.value = error.message
+		}
+	}
+
+	watch(() => [eligible.value, platform.value, formData.value.file_id, formData.value.url, formData.value.sha256],
+		() => loadDiffBase(), { immediate: true })
+
+	function getPublishOptions() {
+		if (generateDiff.value && !base.value) throw new Error('请先确认差量基准')
+		return { generateDiff: generateDiff.value, ...(generateDiff.value ? { baseVersionId: base.value._id } : {}) }
+	}
+
+	async function publishDraft(id, options) {
+		const intent = JSON.stringify([id, options])
+		if (intent !== lastIntent) {
+			lastIntent = intent
+			requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`
+		}
+		if (options.generateDiff) uni.showLoading({ title: '正在制作差量 WGT 更新包', mask: true })
+		try {
+			return await callWgtRelease('publishWgtVersion', { id, ...options, requestId })
+		} catch (error) {
+			if (error.message.includes('基准版本已变化')) loadDiffBase()
+			throw error
+		}
+	}
+
+	return { base, baseStatus, generateDiff, eligible, loadDiffBase, getPublishOptions, publishDraft }
+}
 
 /**
  * 新增/编辑版本页面共用逻辑（原 mixin 改写为组合式 API，兼容 vue3 蒸汽模式）
@@ -64,11 +127,11 @@ export function useVersionForm(formRef) {
 		}
 		return '未开启更新提醒时，强制更新使下载前的升级弹窗不可关闭'
 	})
-	const vaporContent = '蒸汽模式：标记该wgt资源包为蒸汽模式应用。平台仅支持单选，且暂不支持鸿蒙'
+	const vaporContent = '蒸汽模式：资源包仅适用于单个平台，请选择与 WGT 包一致的平台。'
 	const verifySha256Content = '开启后仅 uni-app x 客户端会在安装前校验安装包 SHA256；uni1 客户端不支持运行时校验，将忽略此开关'
 	const stablePublishContent = '将线上发行包变更为下线'
 	const stablePublishContent2 = '使用本包替换当前线上发行版'
-	const minUniVersionContent = '上次使用新Api或打包新模块的App版本'
+	const minUniVersionContent = '运行此 WGT 所需的最低原生 App 版本，不是差量基准版本。低于此版本的客户端不会收到本次 WGT 更新。'
 	const minRequiredVersionContent = '当前 App 版本低于此版本时强制升级；等于此版本时不强制。仅原生 App 安装包生效'
 	const priorityContent = '检查更新时，按照优先级从大到小依次尝试跳转商店。如果都跳转失败，则会打开浏览器使用下载链接下载apk安装包'
 	const uploadFileDir = '/upgrade-center'
@@ -171,15 +234,8 @@ export function useVersionForm(formRef) {
 		return isWGT.value ? wgtExt : apkExt
 	})
 	const platformLocaldata = computed(() => {
-		let localdata = !isWGT.value ? formOptions.platform_localdata : enableiOSWgt ? formOptions
-			.platform_localdata : [formOptions.platform_localdata[0], formOptions.platform_localdata[2]]
-		// 蒸汽模式应用暂不支持鸿蒙
-		if (isWGT.value && formData.value.is_vapor) {
-			localdata = localdata.map(item => item.value === platform_Harmony ? { ...item,
-				disabled: true
-			} : item)
-		}
-		return localdata
+		return !isWGT.value || enableiOSWgt ? formOptions.platform_localdata :
+			formOptions.platform_localdata.filter(item => item.value !== platform_iOS)
 	})
 	const uni_platform = computed(() => {
 		if (isiOS.value) return platform_iOS.toLocaleLowerCase()
