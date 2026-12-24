@@ -1,6 +1,6 @@
 'use strict';
 
-const { createHmac } = require('node:crypto');
+const { createHash, createHmac } = require('node:crypto');
 const { Readable } = require('node:stream');
 
 const versionTable = 'opendb-app-versions';
@@ -10,7 +10,9 @@ const draft = {
   url: 'https://storage.example.test/full.wgt', sha256: 'a'.repeat(64),
 };
 const base = { ...draft, _id: 'base', is_vapor: false, isVapor: true, version: '2.1.6', stable_publish: true };
-const origin = 'https://' + (process.env.UNICLOUD_TEST_SPACE_ID || 'test-space') + '.cdn.bspapp.com';
+const spaceId = process.env.UNICLOUD_TEST_SPACE_ID || 'test-space';
+const alipay = process.env.UNICLOUD_TEST_PROVIDER === 'alipay';
+const origin = alipay ? 'cloud://' + spaceId : 'https://' + spaceId + '.cdn.bspapp.com';
 const original = { ...draft, _id: 'original', url: origin + '/base.wgt', file_id: origin + '/base.wgt' };
 const target = {
   ...draft, _id: 'target', version: '2.1.8', url: origin + '/target.wgt', file_id: origin + '/target.wgt',
@@ -23,6 +25,19 @@ const target = {
 };
 const onlineTarget = { ...target, stable_publish: true };
 const rebuild = { id: target._id, generateDiff: true, baseVersionId: original._id, requestId: 'rebuild' };
+
+function downloadURL(fileID, signature = 'mock') {
+  return alipay ? 'https://storage.example.test' + new URL(fileID).pathname + '?signature=' + signature : fileID;
+}
+
+function mockFileURLs() {
+  const requests = [];
+  uniCloudTest.mock('getTempFileURL', ({ fileList }) => {
+    requests.push(...fileList);
+    return { fileList: fileList.map((fileID) => ({ fileID, tempFileURL: downloadURL(fileID) })) };
+  });
+  return requests;
+}
 
 function call(action, params, permission) {
   const now = Math.floor(Date.now() / 1000);
@@ -78,6 +93,7 @@ test.each([
     .mockResolvedValueOnce({ data: [{ wgt_release: { version_id: online?._id || null, revision: 1 } }] });
   if (online) versions.get.mockResolvedValueOnce({ data: [online] });
   versions.get.mockResolvedValue({ data: [original] });
+  mockFileURLs();
   const downloads = [];
   uniCloudTest.mockRequest((url) => {
     downloads.push(url);
@@ -86,7 +102,7 @@ test.each([
   const params = record.stable_publish ? { ...rebuild, rebuildOnly: true } : rebuild;
   const result = await call('publishWgtVersion', params, 'UPDATE_OPENDB_APP_VERSIONS');
   expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('模拟下载失败') });
-  expect(downloads).toEqual([original.url]);
+  expect(downloads).toEqual([downloadURL(original.file_id)]);
   expect(versions.update).not.toHaveBeenCalled();
   expect(versions.add).not.toHaveBeenCalled();
 });
@@ -147,16 +163,21 @@ test('重制必须显式指定非自身的基准并开启制包，rebuildOnly �
   expect(uniCloudTest.db.collection(versionTable).get).not.toHaveBeenCalled();
 });
 
-test('制包下载的基准全量摘要不符时保留旧版且不登记上传', async () => {
-  const baseURL = origin + '/base.wgt';
-  const targetURL = origin + '/target.wgt';
+test.each([
+  ['基准', (fileID) => fileID],
+  ['目标', (fileID) => downloadURL(fileID, 'expired')],
+])('当前空间的全量包通过来源校验，%s摘要不符时保留旧版且不登记上传', async (mismatch, storedURL) => {
+  const baseID = origin + '/base.wgt';
+  const targetID = origin + '/target.wgt';
+  const content = Buffer.from('fixture-package');
+  const sha256 = mismatch === '目标' ? createHash('sha256').update(content).digest('hex') : base.sha256;
   const versions = uniCloudTest.db.collection(versionTable);
   versions.get.mockResolvedValueOnce({ data: [] });
-  versions.get.mockResolvedValueOnce({ data: [{ ...draft, file_id: targetURL, url: targetURL }] });
+  versions.get.mockResolvedValueOnce({ data: [{ ...draft, file_id: targetID, url: storedURL(targetID) }] });
   versions.get.mockResolvedValueOnce({ data: [] });
-  versions.get.mockResolvedValueOnce({ data: [{ ...base, file_id: baseURL, url: baseURL }] });
+  versions.get.mockResolvedValueOnce({ data: [{ ...base, file_id: baseID, url: storedURL(baseID), sha256 }] });
+  const requests = mockFileURLs();
   const downloads = [];
-  const content = Buffer.from('fixture-package');
   uniCloudTest.mockRequest((url, options) => {
     downloads.push([url, options.followRedirect]);
     const res = Readable.from([content]);
@@ -165,10 +186,28 @@ test('制包下载的基准全量摘要不符时保留旧版且不登记上传',
   });
 
   const result = await call('publishWgtVersion', { id: draft._id, generateDiff: true, baseVersionId: base._id, requestId: 'hash-mismatch' }, 'UPDATE_OPENDB_APP_VERSIONS');
-  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining('基准全量包 SHA256 不匹配') });
-  expect(downloads).toEqual([[baseURL, false]]);
+  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining(mismatch + '全量包 SHA256 不匹配') });
+  expect(requests).toEqual(alipay ? [baseID, targetID] : []);
+  const expected = mismatch === '目标' ? [baseID, targetID] : [baseID];
+  expect(downloads).toEqual(expected.map((fileID) => [downloadURL(fileID), false]));
   expect(versions.update).not.toHaveBeenCalled();
   expect(versions.add).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ['其他空间', origin + '-other/base.wgt', '当前服务空间'],
+  ['空路径', origin + '/', '当前服务空间'],
+  ['地址不一致', original.file_id, '文件不一致', target.url],
+])('拒绝无效的基准来源：%s', async (_, fileID, message, url = fileID) => {
+  const versions = uniCloudTest.db.collection(versionTable);
+  versions.get.mockResolvedValueOnce({ data: [] }).mockResolvedValueOnce({ data: [target] })
+    .mockResolvedValueOnce({ data: [{ wgt_release: { version_id: null, revision: 1 } }] })
+    .mockResolvedValue({ data: [{ ...original, file_id: fileID, url }] });
+  const requests = mockFileURLs();
+  const result = await call('publishWgtVersion', rebuild, 'UPDATE_OPENDB_APP_VERSIONS');
+  expect(result).toMatchObject({ success: false, errMsg: expect.stringContaining(message) });
+  expect(requests).not.toContain(fileID);
+  expect(versions.update).not.toHaveBeenCalled();
 });
 
 test('同 requestId 读取既有成功回执，无需重新读取版本或制包', async () => {

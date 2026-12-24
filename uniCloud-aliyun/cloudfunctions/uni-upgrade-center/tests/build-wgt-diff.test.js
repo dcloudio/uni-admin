@@ -6,13 +6,16 @@ const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
 const path = require('node:path');
+const { Readable } = require('node:stream');
+const { buffer } = require('node:stream/consumers');
 const test = require('node:test');
 const { buildWgtDiff } = require('../build-wgt-diff');
 const { makeManifest, makeTempDir, makeWgt, requiresZstd, zstd } = require('./wgt-fixtures');
 
 const appid = 'demo-app';
 const platform = 'Android';
-const resultURL = 'https://storage.example.test/diff.wgt';
+const storageOrigin = 'https://storage.example.test';
+const resultURL = storageOrigin + '/diff.wgt';
 const resultFileID = 'cloud://test/diff.wgt';
 
 async function setup(t, { failResultURL = false, targetContent = 'new', packageAppid = appid } = {}) {
@@ -68,6 +71,7 @@ async function setup(t, { failResultURL = false, targetContent = 'new', packageA
   const urlRequests = [];
   const dependencies = {
     zstd,
+    spaceInfo: { provider: 'alipay', spaceId: 'test' },
     db: {
       collection(name) {
         assert.equal(name, 'opendb-app-versions');
@@ -80,14 +84,16 @@ async function setup(t, { failResultURL = false, targetContent = 'new', packageA
           assert.equal(options.streaming, true);
           assert.equal(options.headers['Accept-Encoding'], 'identity');
           return new Promise((resolve, reject) => {
-            http.get(url, { headers: options.headers }, (res) => {
+            http.get(url.replace(storageOrigin, origin), { headers: options.headers }, (res) => {
               resolve({ status: res.statusCode, headers: res.headers, res });
             }).once('error', reject);
           });
         },
       },
       async uploadFile(options) {
-        uploads.push({ ...options, content: await fs.readFile(options.fileContent) });
+        assert.ok(options.fileContent instanceof Readable);
+        assert.ok(!Object.hasOwn(options, 'cloudPathAsRealPath'));
+        uploads.push({ ...options, content: await buffer(options.fileContent) });
         return { fileID: resultFileID };
       },
       async deleteFile({ fileList }) {
@@ -97,14 +103,15 @@ async function setup(t, { failResultURL = false, targetContent = 'new', packageA
     },
     async getFileTempURL(fileID, options) {
       urlRequests.push([fileID, options]);
-      if (fileID === 'qiniu://test/target.wgt') return `${origin}/target.wgt`;
+      if (fileID === 'cloud://test/base.wgt') return storageOrigin + '/base.wgt';
+      if (fileID === 'qiniu://test/target.wgt') return storageOrigin + '/target.wgt';
       assert.equal(fileID, resultFileID);
       if (failResultURL) throw new Error('获取差量包链接失败');
       return resultURL;
     },
   };
   const params = { appid, platform, fileID: `${origin}/target.wgt`, baseVersionId: baseRecord._id };
-  return { params, dependencies, queries, downloads, uploads, deletions, urlRequests };
+  return { params, baseRecord, dependencies, queries, downloads, uploads, deletions, urlRequests };
 }
 
 test('包内 AppID 与版本记录不同时仍可制包并上传', requiresZstd, async (t) => {
@@ -116,11 +123,10 @@ test('包内 AppID 与版本记录不同时仍可制包并上传', requiresZstd,
   assert.deepEqual(queries, [['doc', 'base-1']]);
   assert.deepEqual(downloads, ['/base.wgt', '/target.wgt']);
   assert.equal(uploads.length, 1);
-  const { cloudPath, cloudPathAsRealPath, fileContent, content } = uploads[0];
+  const { cloudPath, fileContent, content } = uploads[0];
   assert.match(cloudPath, /^upgrade-diff\/demo-app\/[a-f0-9]{32}\/diff\.wgt$/);
-  assert.equal(cloudPathAsRealPath, true);
-  assert.equal(path.isAbsolute(fileContent), true);
-  await assert.rejects(fs.stat(fileContent), { code: 'ENOENT' });
+  assert.notEqual(typeof fileContent, 'string');
+  await assert.rejects(fs.stat(fileContent.path), { code: 'ENOENT' });
   assert.deepEqual(deletions, []);
   assert.deepEqual(urlRequests, [[resultFileID, undefined]]);
   assert.deepEqual(result, {
@@ -138,8 +144,10 @@ test('包内 AppID 与版本记录不同时仍可制包并上传', requiresZstd,
   });
 });
 
-test('自动查找基准会跳过多平台记录并继续查下一页', requiresZstd, async (t) => {
-  const { dependencies, queries, urlRequests } = await setup(t);
+test('自动查找基准会跳过多平台记录并继续查下一页，按文件 ID 刷新基准链接', requiresZstd, async (t) => {
+  const { baseRecord, dependencies, queries, urlRequests } = await setup(t);
+  baseRecord.file_id = 'cloud://test/base.wgt';
+  baseRecord.url = storageOrigin + '/expired.wgt';
   const fileID = 'qiniu://test/target.wgt';
   const domain = 'storage.example.test';
   const result = await buildWgtDiff({ appid, platform, fileID, domain }, dependencies);
@@ -150,7 +158,7 @@ test('自动查找基准会跳过多平台记录并继续查下一页', requires
     ['skip', offset], ['limit', 100],
   ]));
   assert.equal(result.baseVersionId, 'base-1');
-  assert.deepEqual(urlRequests, [[fileID, { domain }], [resultFileID, undefined]]);
+  assert.deepEqual(urlRequests, [[baseRecord.file_id, undefined], [fileID, { domain }], [resultFileID, undefined]]);
 });
 
 test('指定的基准不存在时直接失败', async () => {
@@ -197,10 +205,12 @@ test('下载与上传超时分别指出对应环节', requiresZstd, async (t) =>
   assert.deepEqual(uploads, []);
 
   httpClient.request = request;
-  dependencies.uniCloud.uploadFile = async () => { throw timeout; };
+  let uploadStream;
+  dependencies.uniCloud.uploadFile = async ({ fileContent }) => { uploadStream = fileContent; throw timeout; };
   await assert.rejects(buildWgtDiff(params, dependencies), {
     code: 'ETIMEDOUT', message: '上传差量包超时：request timed out',
   });
+  assert.equal(uploadStream.destroyed, true);
 });
 
 test('上传成功后获取下载链接失败时清理云文件和本地临时文件', requiresZstd, async (t) => {
@@ -208,5 +218,5 @@ test('上传成功后获取下载链接失败时清理云文件和本地临时�
   await assert.rejects(buildWgtDiff(params, dependencies), /获取差量包链接失败/);
   assert.equal(uploads.length, 1);
   assert.deepEqual(deletions, [resultFileID]);
-  await assert.rejects(fs.stat(uploads[0].fileContent), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(uploads[0].fileContent.path), { code: 'ENOENT' });
 });

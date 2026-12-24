@@ -28,7 +28,7 @@ export const appVersionListDbName = 'opendb-app-versions'
 export const defaultDisplayApp = ''
 
 export function isVaporWgt(record) {
-	return record.type === 'wgt' && (record.is_vapor === true || record.isVapor === true)
+	return record?.type === 'wgt' && (record.is_vapor === true || record.isVapor === true)
 }
 
 export async function callWgtRelease(action, params = {}) {

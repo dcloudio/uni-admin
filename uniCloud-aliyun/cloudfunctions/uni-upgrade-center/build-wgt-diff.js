@@ -10,6 +10,7 @@ const { pipeline } = require('stream/promises');
 const yauzl = require('yauzl');
 const yazl = require('yazl');
 const crc32 = require('buffer-crc32');
+const { createStorageAdapter } = require('./storage-adapter');
 
 const MAX_MANIFEST_SIZE = 1024 * 1024;
 const MAX_FILES = 10000;
@@ -330,7 +331,7 @@ async function createWgtDiff(basePath, targetPath, outputPath, options) {
   }
 }
 
-async function buildWgtDiff(params, { db, uniCloud: cloud, getFileTempURL, zstd }) {
+async function buildWgtDiff(params, { db, uniCloud: cloud, spaceInfo, getFileTempURL, zstd }) {
   validateParams(params);
   if (typeof params.fileID !== 'string' || !params.fileID.trim() || params.fileID.length > 8192) throw new Error('缺少有效的 fileID');
   if (params.domain !== undefined && (typeof params.domain !== 'string' || params.domain.length > 2048)) throw new Error('domain 参数无效');
@@ -358,18 +359,19 @@ async function buildWgtDiff(params, { db, uniCloud: cloud, getFileTempURL, zstd 
     throw new Error('基准版本必须是同 appid、同平台且已发布的单平台 vapor WGT');
   }
   if (typeof base.version !== 'string' || base.version.length > 128 || !/^\d+(?:\.\d+)*$/.test(base.version)) throw new Error('基准记录 version 无效');
-  const baseSource = typeof base.url === 'string' && /^https?:\/\//i.test(base.url) ? base.url : base.file_id;
+  const storage = createStorageAdapter({ cloud, spaceInfo, getFileTempURL });
+  const baseSource = base.file_id || (/^https?:\/\//i.test(base.url) && base.url);
   if (typeof baseSource !== 'string' || !baseSource) throw new Error('基准记录没有有效的下载源');
   const baseURL = /^https?:\/\//i.test(baseSource) ? httpURL(baseSource)
-    : httpURL(await runStage('获取基准包下载链接', () => getFileTempURL(baseSource, { domain: base.file_domain })));
+    : await runStage('获取基准包下载链接', () => storage.getDownloadURL(baseSource, base.file_domain));
   const targetURL = /^https?:\/\//i.test(params.fileID) ? httpURL(params.fileID)
-    : httpURL(await runStage('获取目标包下载链接', () => getFileTempURL(params.fileID, { domain: params.domain })));
+    : await runStage('获取目标包下载链接', () => storage.getDownloadURL(params.fileID, params.domain));
   return buildFromSources({ appid: params.appid, platform: params.platform, base, baseURL, targetURL },
-    { cloud, getFileTempURL, zstd });
+    { cloud, storage, zstd });
 }
 
 async function buildFromSources({ appid, platform, base, target, baseURL, targetURL },
-  { cloud, getFileTempURL, zstd, cloudPath = 'upgrade-diff/' + appid + '/' + crypto.randomBytes(16).toString('hex') + '/diff.wgt', beforeUpload, onUploaded }) {
+  { cloud, storage, zstd, cloudPath = 'upgrade-diff/' + appid + '/' + crypto.randomBytes(16).toString('hex') + '/diff.wgt', beforeUpload, onUploaded }) {
   const work = await fsp.mkdtemp(path.join(os.tmpdir(), 'build-wgt-diff-'));
   let uploadedFileID;
   try {
@@ -384,14 +386,9 @@ async function buildFromSources({ appid, platform, base, target, baseURL, target
       platform, baseVersion: base.version, targetVersion: target?.version, zstd,
     });
     if (beforeUpload) await beforeUpload();
-    // 阿里云官方接口支持绝对路径；可读流仅在腾讯云/支付宝云有文档保证。
-    const uploaded = await runStage('上传差量包', () => cloud.uploadFile({
-      cloudPath, cloudPathAsRealPath: true, fileContent: outputPath,
-    }));
-    uploadedFileID = uploaded && uploaded.fileID;
-    if (!uploadedFileID) throw new Error('差量文件上传未返回 fileID');
+    uploadedFileID = await runStage('上传差量包', () => storage.uploadDiff(outputPath, cloudPath));
     if (onUploaded) await onUploaded(uploadedFileID);
-    const url = httpURL(await runStage('获取差量包下载链接', () => getFileTempURL(uploadedFileID)));
+    const url = await runStage('获取差量包下载链接', () => storage.getDownloadURL(uploadedFileID));
     return { success: true, fileID: uploadedFileID, url, baseVersionId: base._id, ...result };
   } catch (error) {
     if (uploadedFileID && !onUploaded) {

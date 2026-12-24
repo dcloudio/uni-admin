@@ -150,7 +150,7 @@ async function buildDiff(appid, platform, fileID, { domain, baseVersionId } = {}
 
 - 安装 `package.json` 声明的依赖，部署 `uni-upgrade-center` 时一并上传 `zstd/zstd.node`。Linux x64 运行时使用该原生模块。
 - 同步更新 `opendb-app-versions` 的 Schema、扩展触发器和索引。发布状态、回执和清理任务使用同一集合内的 `wgt-release-` 保留记录，由云函数维护。上线、下线和删除走发布管理接口。首次接管时若提示历史上线记录冲突，先处理同 AppID、同平台的线上记录。
-- 管理端差量发布要求两份全量包来自当前服务空间的内置存储或受信七牛扩展存储。内置地址使用 `<spaceId>.cdn.bspapp.com`，旧空间可识别 `mp-` 前缀。七牛绑定域名须列入 `WGT_RELEASE_QINIU_DOMAINS`，用逗号分隔。
+- 管理端差量发布要求两份全量包来自当前服务空间的内置存储或受信七牛扩展存储。阿里云的 `url` 需与 `file_id` 对应的 `https://<spaceId>.cdn.bspapp.com/路径` 一致，旧空间可识别 `mp-` 前缀。支付宝云和腾讯云的 `file_id` 为 `cloud://<spaceId>/路径`，`url` 可为同一文件 ID 或临时 HTTPS 地址，制包时按 `file_id` 重新获取下载链接。七牛绑定域名须列入 `WGT_RELEASE_QINIU_DOMAINS`，用逗号分隔。
 - `manifest.json` 最大 1 MiB。每个 ZIP 最多 10000 个文件、20000 个条目和 20000 个隐式目录。路径最长 1024 字符、最多 64 段，条目须位于 `www` 内。制包会拒绝无效路径和校验失败的文件。
 - 单次下载的连接和响应头超时分别为 5 秒和 15 秒。响应流空闲超时 15 秒，流总超时 40 秒。
 

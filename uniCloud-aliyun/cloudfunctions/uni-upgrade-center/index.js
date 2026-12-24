@@ -32,7 +32,7 @@ function getExtStorageManager(domain) {
 /**
  * 获取文件临时下载链接
  * @param {String} fileID https:// 开头（内置存储 fileID 或扩展存储 fileURL）直接作为下载链接；
- *                        qiniu:// 为扩展存储（需 domain）；其余视为内置存储 fileID（腾讯云版 cloud://）
+ *                        qiniu:// 为扩展存储（需 domain）；其余视为内置存储 fileID（支付宝云、腾讯云的 cloud://）
  * @param {String} domain 扩展存储绑定的自定义域名（fileID 为 qiniu:// 格式时必传）
  */
 async function getFileTempURL(fileID, { domain } = {}) {
@@ -119,7 +119,7 @@ exports.main = async (event, context) => {
     const checkResult = await checkPermission(uniIDIns, event.uniIdToken, releasePermissions[event.action]);
     if (checkResult !== true) return checkResult;
     try {
-      return await require('./publish-wgt-version')[event.action](params, { db, cloud: uniCloud, spaceInfo: context.SPACEINFO });
+      return await require('./publish-wgt-version')[event.action](params, { db, cloud: uniCloud, spaceInfo: context.SPACEINFO, getFileTempURL });
     } catch (e) {
       return failWith(e.message || String(e));
     }
@@ -212,7 +212,7 @@ exports.main = async (event, context) => {
 
       try {
         const { buildWgtDiff } = require('./build-wgt-diff');
-        return await buildWgtDiff(params, { db, uniCloud, getFileTempURL });
+        return await buildWgtDiff(params, { db, uniCloud, spaceInfo: context.SPACEINFO, getFileTempURL });
       } catch (e) {
         return failWith('差量制包失败：' + (e.message || e));
       }

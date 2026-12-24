@@ -2,6 +2,7 @@
 
 const { createHash, randomUUID } = require('crypto');
 const { buildFromSources, compareVersions, validateParams } = require('./build-wgt-diff');
+const { createStorageAdapter } = require('./storage-adapter');
 
 const versions = 'opendb-app-versions';
 const sha256 = /^[a-f0-9]{64}$/i;
@@ -96,60 +97,6 @@ async function readHead(db, appid, platform, initialize = false) {
   return { head: { _id: id, ...state }, base: data[0] || null };
 }
 
-function packageURL(value) {
-  let url;
-  if (typeof value === 'string' && value.length <= 8192) {
-    try { url = new URL(value); } catch (_) {}
-  }
-  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password) {
-    throw new Error('全量 WGT 下载地址无效');
-  }
-  return url;
-}
-
-function builtinOrigins(spaceInfo) {
-  const id = spaceInfo?.spaceId;
-  if (typeof id !== 'string' || !/^[a-z0-9-]{1,63}$/.test(id)) return [];
-  const ids = spaceInfo.useOldSpaceId ? [id, 'mp-' + id] : [id];
-  return ids.map((id) => 'https://' + id + '.cdn.bspapp.com');
-}
-
-function managedFile(file, spaceInfo) {
-  const { file_id: fileID, file_domain: domain = '' } = file;
-  if (typeof fileID !== 'string' || fileID.length > 8192) return false;
-  if (domain && (typeof domain !== 'string' || !/^[a-z0-9.-]+$/.test(domain))) return false;
-  if (domain && /^qiniu:\/\/[^?#\s\\]+$/.test(fileID)) return true;
-  try {
-    const url = packageURL(fileID);
-    if (url.search || url.hash || url.pathname === '/') return false;
-    return domain ? url.origin === 'https://' + domain : builtinOrigins(spaceInfo).includes(url.origin);
-  } catch (_) {
-    return false;
-  }
-}
-
-async function releaseSource(record, { cloud, spaceInfo }) {
-  const domain = record.file_domain || '';
-  if (!managedFile(record, spaceInfo)) throw new Error('制作差量需要当前服务空间的云存储全量包');
-  const reference = packageURL(record.url);
-  if (!domain) {
-    const source = packageURL(record.file_id);
-    if (reference.href !== source.href) throw new Error('全量下载地址与云存储文件不一致');
-    return source.href;
-  }
-  const configured = (process.env.WGT_RELEASE_QINIU_DOMAINS || '').split(',').map((item) => item.trim());
-  if (!configured.includes(domain) || reference.origin !== 'https://' + domain) {
-    throw new Error('扩展存储域名未配置为可信的差量来源');
-  }
-  const { fileList } = await cloud.getExtStorageManager({ provider: 'qiniu', domain })
-    .getTempFileURL({ fileList: [record.file_id] });
-  const source = packageURL(fileList?.[0]?.tempFileURL);
-  if (source.origin !== reference.origin || source.pathname !== reference.pathname) {
-    throw new Error('全量下载地址与扩展存储文件不一致');
-  }
-  return source.href;
-}
-
 function fileRefs(record) {
   const obsolete = Array.isArray(record.obsolete_file_ids) ? record.obsolete_file_ids : [];
   const files = [record, record.wgt_diff, ...obsolete];
@@ -179,15 +126,17 @@ async function hasFileReference(db, fileID, domain, includeObsolete) {
   return data.length > 0;
 }
 
-async function cleanupTaskFiles(id, task, { db, cloud, spaceInfo }) {
+async function cleanupTaskFiles(id, task, dependencies) {
+  const { db, cloud } = dependencies;
+  const storage = createStorageAdapter(dependencies);
   const doc = db.collection(versions).doc(id);
   const files = task.files.slice(cleanupBatch);
   for (const file of task.files.slice(0, cleanupBatch)) {
     const { file_id: fileID, file_domain: domain } = file;
     try {
-      if (!managedFile(file, spaceInfo) || await hasFileReference(db, fileID, domain, true)) continue;
-      const storage = domain ? cloud.getExtStorageManager({ provider: 'qiniu', domain }) : cloud;
-      const result = await storage.deleteFile({ fileList: [fileID] });
+      if (!storage.isManagedFile(file) || await hasFileReference(db, fileID, domain, true)) continue;
+      const manager = domain ? cloud.getExtStorageManager({ provider: 'qiniu', domain }) : cloud;
+      const result = await manager.deleteFile({ fileList: [fileID] });
       const item = result?.fileList?.[0];
       const outcome = item?.errCode || item?.code || item?.status;
       if (!item || result.errCode || ![undefined, 0, '0', 'SUCCESS', 'NoSuchKey', 612, '612'].includes(outcome)) {
@@ -213,7 +162,8 @@ async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId, r
     || typeof rebuildOnly !== 'boolean' || (rebuildOnly && !generateDiff)
     || ((generateDiff || baseVersionId !== undefined) && !validId(baseVersionId))) throw new Error('发布参数无效');
   if (generateDiff && baseVersionId === id) throw new Error('不能以目标版本自身作为差量基准');
-  const { db, cloud, spaceInfo } = dependencies;
+  const { db, cloud } = dependencies;
+  const storage = createStorageAdapter(dependencies);
   const receiptId = key('publish', id, requestId);
   const intent = JSON.stringify(rebuildOnly ? [true, baseVersionId, true] : [generateDiff, generateDiff ? baseVersionId : null]);
   const receipt = await readRelease(db, receiptId);
@@ -229,7 +179,7 @@ async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId, r
     if (!validVersion(target.version) || typeof target.sha256 !== 'string' || !sha256.test(target.sha256)) {
       throw new Error('目标版本号或全量包 SHA256 无效');
     }
-    packageURL(target.url);
+    storage.validateReleaseURL(target);
 
     const { head, base: online } = await readHead(db, appid, platform, true);
     if (rebuildOnly && head.version_id !== id) throw new Error('目标不是当前上线版本，请刷新后重试');
@@ -254,25 +204,21 @@ async function publishWgtVersion({ id, generateDiff, baseVersionId, requestId, r
         base = online;
       }
       if (typeof base.sha256 !== 'string' || !sha256.test(base.sha256)) throw new Error('基准全量包 SHA256 无效');
-      const [baseURL, targetURL] = await Promise.all([releaseSource(base, dependencies), releaseSource(target, dependencies)]);
-      const origins = builtinOrigins(spaceInfo);
-      if (!origins.length) throw new Error('无法确定当前服务空间的差量存储地址');
+      const [baseURL, targetURL] = await Promise.all([storage.resolveSource(base), storage.resolveSource(target)]);
       const buildId = 'wgt-release-build-' + randomUUID();
       const cloudPath = 'upgrade-diff/' + appid + '/' + buildId + '/diff.wgt';
-      const files = origins.map((origin) => ({ file_id: origin + '/' + cloudPath, file_domain: '' }));
+      const files = storage.getPendingFileRefs(cloudPath);
       const artifact = await buildFromSources({ appid, platform, base, target, baseURL, targetURL }, {
-        cloud, cloudPath,
+        cloud, storage, cloudPath,
         beforeUpload: async () => {
           await db.collection(versions).add({ _id: buildId, wgt_release: cleanupTask(files, Date.now() + cleanupDelay) });
           attemptId = buildId;
         },
-        getFileTempURL: (fileID) => {
-          if (!managedFile({ file_id: fileID }, spaceInfo)) throw new Error('差量文件未上传到当前服务空间');
-          return fileID;
+        onUploaded: async (fileID) => {
+          const file = { file_id: fileID, file_domain: '' };
+          await db.collection(versions).doc(buildId).update({ 'wgt_release.files': [file] });
+          if (!storage.isManagedFile(file)) throw new Error('差量文件未上传到当前服务空间');
         },
-        onUploaded: (fileID) => db.collection(versions).doc(buildId).update({
-          'wgt_release.files': [{ file_id: fileID, file_domain: '' }],
-        }),
       });
       diff = {
         protocol: 1, base_version_id: base._id, base_version: base.version,

@@ -2,6 +2,18 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createHarness } = require('./helpers/load-production.cjs');
 
+test('isVaporWgt 对空记录返回 false', () => {
+	const harness = createHarness();
+	try {
+		const { isVaporWgt } = harness.utils();
+		assert.equal(isVaporWgt(), false);
+		assert.equal(isVaporWgt(null), false);
+		assert.equal(isVaporWgt({ type: 'wgt', is_vapor: true }), true);
+	} finally {
+		harness.dispose();
+	}
+});
+
 test('鸿蒙蒸汽 WGT 可选且按 Harmony 查询差量基准', async (t) => {
 	const harness = createHarness();
 	t.after(() => harness.dispose());
