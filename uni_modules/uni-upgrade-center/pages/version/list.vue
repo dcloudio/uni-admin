@@ -452,11 +452,9 @@
 					}
 				}, 1000)
 
-				uni.showModal({
-					title: '请先添加应用',
-					content: '即将跳转至应用管理……',
-					showCancel: false,
-					confirmText: '立即跳转',
+				uni.showToast({
+          icon: 'none',
+					title: '请先添加应用，即将跳转至应用管理……',
 					success: (res) => jump()
 				})
 			},
